@@ -36,6 +36,7 @@ from prismabib.report.methods import (
     source_sentence,
     venue_unnamed_sentence,
 )
+from prismabib.report.standard import search_facts, standard_sentences
 from prismabib.stage import PrismaStage
 from prismabib.store.db import connect
 from prismabib.store.load import Corpus
@@ -311,6 +312,7 @@ def numbers_map(
         # Only inside the methods snippet, never a required key: a plain key would make
         # every existing manuscript fail fill's unused-key check (ADR 0040 Decision 12).
         unnamed_venues = count_unnamed_venues(corpus, stage=PrismaStage.RAW)
+        standard = search_facts(project, connection)
         source = source_sentence(
             connection,
             project.source_mode,
@@ -333,6 +335,8 @@ def numbers_map(
     if source:
         numbers["methods.source_sentence"] = source
     numbers["methods.orphaned_decisions_text"] = orphaned_decisions_text(found)
+    # A STANDARD project gets its own cascade sentence (never "Scopus COMPLETE") and two optional keys.
+    numbers.update(standard_sentences(standard, numbers))
 
     for key, value in numbers.items():
         if not isinstance(value, _SCALAR_TYPES):

@@ -74,6 +74,7 @@ from prismabib.errors import (
     CaptureCancelledError,
     EntitlementError,
     PrismabibError,
+    StoreError,
     ValidationError,
 )
 from prismabib.project import Project
@@ -406,6 +407,29 @@ class _Reader:
         return manifest
 
 
+def read_paging_record(run_dir: Path) -> dict[str, Any]:
+    """The paging record of a sealed STANDARD run, after its digest was checked.
+
+    Raises:
+        StoreError: If the file is missing, is not JSON, or its content does not match its digest.
+    """
+    path = run_dir / PAGING_RECORD_FILENAME
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        digest = record.pop("digest")
+    except (OSError, ValueError, KeyError, AttributeError) as exc:
+        raise StoreError(
+            f"run {run_dir.name}: the paging record {path} is missing or unreadable ({exc}), so "
+            "the part and pass counts of this STANDARD search cannot be reported."
+        ) from exc
+    if hashlib.sha256(_canonical(record)).hexdigest() != digest:
+        raise StoreError(
+            f"run {run_dir.name}: the paging record {path} does not match its digest, so it "
+            "was changed after the search sealed and its counts are not reported."
+        )
+    return cast("dict[str, Any]", record)
+
+
 def standard_summary(run_dir: Path) -> list[str]:
     """The lines ``search`` prints about a sealed STANDARD run: parts, passes, repeats, size mark."""
     record = json.loads((run_dir / PAGING_RECORD_FILENAME).read_text(encoding="utf-8"))
@@ -490,5 +514,6 @@ __all__ = [
     "IncompleteSearchError",
     "RunDiscardedError",
     "capture_standard_search",
+    "read_paging_record",
     "standard_summary",
 ]

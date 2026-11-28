@@ -22,6 +22,29 @@ def eid(year: int, n: int) -> str:
     return f"2-s2.0-{year}{n:05d}"
 
 
+def entry_of(e: str) -> dict[str, object]:
+    """One STANDARD search entry: a title, a date, a first author and two affiliations, no id."""
+    year = int(e[7:11]) if e[7:11].isdigit() else 2000
+    return {
+        "eid": e,
+        "dc:title": f"Title {e}",
+        "prism:coverDate": f"{year}-06-15",
+        "dc:creator": "Tester A.",
+        "affiliation": [
+            {
+                "affilname": f"University of {e}",
+                "affiliation-city": "Lima",
+                "affiliation-country": "Peru",
+            },
+            {
+                "affilname": "Institute of Tests",
+                "affiliation-city": "Quito",
+                "affiliation-country": "Ecuador",
+            },
+        ],
+    }
+
+
 @dataclass
 class Request:
     query: str
@@ -91,7 +114,7 @@ class FakeScopus:
         served = [x for e in found if e not in gone for x in [e] * (2 if e in twice else 1)]
         served += list(self.extra) if found else []
         window = served[start : start + int(p["count"])] if start is not None else []
-        entries: list[dict[str, str]] = [{"eid": e, "dc:title": f"Title {e}"} for e in window]
+        entries: list[dict[str, object]] = [entry_of(e) for e in window]
         for entry in entries:
             if entry["eid"] in self.no_eid:
                 del entry["eid"]

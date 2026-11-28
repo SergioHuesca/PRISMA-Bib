@@ -1471,6 +1471,50 @@ def _level1_cands(record: Record, entry: dict[str, Any], ref: str) -> dict[str, 
     return out
 
 
+def _standard_affiliation_cand(record: Record, ref: str) -> _Cand | None:
+    """The level-2 candidate of a STANDARD search entry's affiliations (#490 Decision 16).
+
+    Each institution without a Scopus id gets ``search:<ref>:<position>`` in ``_materialise``, so
+    the id depends on the payload reference and the position only, and an institution is counted
+    once per record entry.
+    """
+    if not record.affiliations:
+        return None
+    institutions = tuple((a.name, a.city, a.country, a.afid) for a in record.affiliations)
+    countries = sorted({i[2] for i in institutions if i[2]})
+    return _Cand(
+        "scopus-standard", ref, countries, institutions=institutions, id_prefix=f"search:{ref}"
+    )
+
+
+def _fold_entry_by_view(
+    acc: _Accumulator, view: str, record: Record, entry: dict[str, Any], ref: str
+) -> Record:
+    """Register what a search entry supplies for each provenance-tracked field; return its record.
+
+    A COMPLETE entry supplies all four fields at level 1 (ADR 0041). A STANDARD entry supplies the
+    record itself and only affiliations (level 2), and never an abstract, an author list or
+    keywords, so the record that goes on to the level-1 rows is stripped of them (Decision 16).
+    """
+    record_id = record.record_id
+    if view != "STANDARD":
+        acc.level1[record_id] = _level1_cands(entry=entry, record=record, ref=ref)
+        return record
+    acc.level1[record_id] = {}
+    cand = _standard_affiliation_cand(record, ref)
+    if cand is not None:
+        acc.cascade_affiliations.setdefault(record_id, {})[2] = cand
+    return record.model_copy(
+        update={
+            "abstract": None,
+            "authors": [],
+            "affiliations": [],
+            "author_keywords": [],
+            "index_keywords": [],
+        }
+    )
+
+
 def _as_naive_utc(moment: datetime) -> datetime:
     """Normalise a timestamp to naive UTC before it enters DuckDB.
 
@@ -1648,8 +1692,8 @@ def _load_run(acc: _Accumulator, raw_dir: Path, run_dir: Path) -> None:
                     )
                 continue
             acc.seen_record_ids.add(record_id)
-            acc.level1[record_id] = _level1_cands(
-                entry=entry, record=record, ref=f"{relative_payload_file}#{line_index}"
+            record = _fold_entry_by_view(
+                acc, manifest.view, record, entry, f"{relative_payload_file}#{line_index}"
             )
             acc.doi_by_record_id[record_id] = record.doi
             acc.counted_query_records.add((manifest.query, record_id))

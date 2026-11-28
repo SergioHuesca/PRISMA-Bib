@@ -159,6 +159,7 @@ def write_sealed_run(
     query: str = 'TITLE-ABS-KEY("test query")',
     total_results: int | None = None,
     criteria_version: str = "1.0.0",
+    view: str = "COMPLETE",
 ) -> Path:
     """Write one sealed Layer 0 run directory by hand, new true-JSONL format.
 
@@ -204,7 +205,7 @@ def write_sealed_run(
         finished_at=started_at,
         endpoint="https://api.elsevier.com/content/search/scopus",
         query=query,
-        view="COMPLETE",
+        view=view,  # type: ignore[arg-type]
         total_results=total_results if total_results is not None else len(entries),
         pages_fetched=1,
         payload_files=[payload_file],
