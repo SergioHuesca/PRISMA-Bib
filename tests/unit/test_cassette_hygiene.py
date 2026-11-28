@@ -45,7 +45,15 @@ _GENERATED_DATA = sorted(
 # directory", not to a fixed list. Kept out of `_GENERATED_DATA` (and therefore
 # out of the JSON/JSONL parse checks below), since `json.loads` on an XML file
 # would fail for a reason that has nothing to do with cassette hygiene.
-_CASSETTES = sorted([*_GENERATED_DATA, *(_TESTS_ROOT / "fixtures" / "cassettes").glob("*.xml")])
+_RDF_FIXTURES = _TESTS_ROOT / "fixtures" / "scopus_rdf"
+_CASSETTES = sorted(
+    [
+        *_GENERATED_DATA,
+        *(_TESTS_ROOT / "fixtures" / "cassettes").glob("*.xml"),
+        *_RDF_FIXTURES.glob("*.rdf"),
+        *_RDF_FIXTURES.glob("*.json"),
+    ]
+)
 
 # Elsevier keys are 32 hex characters. Any bare 32-hex token in a fixture is
 # either a real credential or something indistinguishable from one; neither
