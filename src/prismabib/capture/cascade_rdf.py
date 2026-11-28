@@ -23,10 +23,14 @@ _EID_PREFIX: Final = "2-s2.0-"
 HELD_OUTCOMES: Final = frozenset({"value", "absent", "not_found"})
 
 
+def _is_eid(value: object) -> bool:
+    return isinstance(value, str) and value.startswith(_EID_PREFIX)
+
+
 def _page_eids(where: str, text: str) -> list[str]:
     entries = [json.loads(line) for line in text.splitlines() if line.strip()]
-    eids = [e.get("eid") for e in entries if isinstance(e, dict) and "error" not in e]
-    if not all(isinstance(e, str) and e.startswith(_EID_PREFIX) for e in eids):
+    eids = [e.get("eid") for e in entries if "error" not in e]
+    if not all(map(_is_eid, eids)):
         raise ValidationError(f"{where}: a search entry has no EID; no request made.")
     return [e.removeprefix(_EID_PREFIX) for e in eids]
 

@@ -33,7 +33,7 @@ from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
 from tests.store_helpers import make_entry, write_sealed_run
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.unit
 
 _KEY = "rdf-cascade-sentinel-key-4f9a1c7e"  # pragma: allowlist secret
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "scopus_rdf"
@@ -385,3 +385,20 @@ def test_capture_scopus_cascade__opt_in_is_still_required(tmp_path: Path) -> Non
 
     with pytest.raises(ValidationError, match="fallback_opt_in"):
         capture_scopus_cascade(project, scopus_ids=["1"], fallback_opt_in=False, budget_requests=5)
+
+
+def test_rdf_targets__a_sealed_run_missing_a_page__is_refused_not_shrunk(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _search_run(project, _entries(1, 2))
+    (project.raw_dir / RUN / "page-0000.jsonl").unlink()
+
+    with pytest.raises(ValidationError, match="page-0000"):
+        rdf_targets(project)
+
+
+def test_rdf_targets__an_entry_without_an_eid__is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _search_run(project, [{"dc:title": "No id"}])
+
+    with pytest.raises(ValidationError, match="no EID"):
+        rdf_targets(project)

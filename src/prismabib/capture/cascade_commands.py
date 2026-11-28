@@ -32,7 +32,8 @@ from prismabib.capture.candidates import (
     CandidateLog,
     CandidateRow,
 )
-from prismabib.capture.cascade import capture_scopus_cascade
+from prismabib.capture.cascade import capture_rdf_cascade, capture_scopus_cascade
+from prismabib.capture.cascade_rdf import rdf_targets
 from prismabib.capture.layout import (
     OPENALEX_DIRNAME,
     RUN_MANIFEST_FILENAME,
@@ -45,10 +46,13 @@ from prismabib.capture.manifest import (
     OpenAlexTitle,
 )
 from prismabib.capture.openalex import capture_openalex, held
+from prismabib.config import Settings
 from prismabib.errors import ConfigError, StoreError, ValidationError
 from prismabib.project import Project
+from prismabib.search_view import search_view
 from prismabib.source_mode import require_command
 from prismabib.sources.openalex import lookup_outcome, normalise_doi, parse_work
+from prismabib.sources.scopus import RDF_MEDIA_TYPE
 from prismabib.store.db import connect
 from prismabib.store.load import build_store
 from prismabib.titles import normalise_title
@@ -329,6 +333,75 @@ def _report(project: Project, targets: list[_Target]) -> list[str]:
     ]
 
 
+def _dry_run(
+    project: Project,
+    targets: list[_Target],
+    *,
+    opt_in: bool,
+    refresh: bool,
+    out: Callable[[str], None],
+) -> None:
+    """The COMPLETE plan per level; no HTTP call, no write."""
+    dois, ids = _plan(project, targets) if opt_in else ([], [])
+    oa_dois, oa_titles = _openalex_inputs(project, targets, refresh)
+    out(f"level 2: {len(dois)} DOIs planned" if opt_in else "level 2: skipped (no --opt-in)")
+    out(f"level 3: up to {len(ids)} Scopus ids planned" if opt_in else "level 3: skipped")
+    out(f"openalex: {len(oa_dois)} DOIs, {len(oa_titles)} titles planned")
+    out("note: DOIs that OpenAlex finds for DOI-less candidates are not counted above")
+
+
+def _rdf_report(project: Project) -> list[str]:
+    """Answers of the sealed RDF runs, per outcome (the latest answer of each record wins)."""
+    answers: dict[str, str] = {}
+    for m in _cascade_manifests(project):
+        if m.response_media_type == RDF_MEDIA_TYPE:
+            answers.update((o.identifier, o.outcome) for r in m.requests for o in r.outcomes)
+    counts = Counter(answers.values())
+    names = ("value", "absent", "not_found", "refused", "malformed")
+    return ["rdf: " + ", ".join(f"{n} {counts[n]}" for n in names)]
+
+
+def _run_standard(
+    project: Project,
+    *,
+    scopus_budget: int | None,
+    refresh: bool,
+    dry_run: bool,
+    settings: Settings | None,
+    out: Callable[[str], None],
+) -> None:
+    """The cascade of a STANDARD project (#490 Decisions 19 and 20).
+
+    Prints the planned number of requests, asks Abstract Retrieval for RDF once for every
+    record that holds no answer, seals the run, rebuilds the store, runs OpenAlex over the
+    targets computed from that store (titles first, as in a COMPLETE cascade, then DOIs), and
+    builds again. An OpenAlex failure leaves the sealed RDF run. ``dry_run`` sends and writes
+    nothing.
+    """
+    if scopus_budget is not None:
+        raise ConfigError(
+            "--scopus-budget (a request cap) is not available yet for a STANDARD project."
+        )
+    ids = rdf_targets(project)
+    out(f"rdf: {len(ids)} Abstract Retrieval requests planned")
+    if dry_run:
+        out("openalex: planned after the RDF step, from the rebuilt store")
+        return
+    capture_rdf_cascade(project, scopus_ids=ids, settings=settings)
+    build_store(project, rebuild=True)
+    targets = _targets(project)
+    _, titles = _openalex_inputs(project, targets, refresh)
+    capture_openalex(project, caller="cascade", titles=titles, refresh=refresh, settings=settings)
+    _write_back(project, targets, out)
+    dois, _ = _openalex_inputs(project, _targets(project), refresh)
+    capture_openalex(project, caller="cascade", dois=dois, refresh=refresh, settings=settings)
+    for line in _rdf_report(project):
+        out(line)
+    build_store(project, rebuild=True)
+    for line in _field_report(project):
+        out(line)
+
+
 def run_cascade(
     project: Project,
     *,
@@ -336,6 +409,7 @@ def run_cascade(
     scopus_budget: int | None = None,
     refresh: bool = False,
     dry_run: bool = False,
+    settings: Settings | None = None,
     emit: Callable[[str], None],
 ) -> list[str]:
     """Run the cascade over ``project``, passing each report line to ``emit`` as it is produced.
@@ -358,15 +432,20 @@ def run_cascade(
             "--opt-in and --scopus-budget ask Scopus for fields, and sources mode 'openalex' "
             "has no Scopus records; run `prismabib cascade` without them."
         )
+    if search_view(project) == "STANDARD":
+        _run_standard(
+            project,
+            scopus_budget=scopus_budget,
+            refresh=refresh,
+            dry_run=dry_run,
+            settings=settings,
+            out=out,
+        )
+        return lines
     targets = _targets(project)
 
     if dry_run:
-        dois, ids = _plan(project, targets) if opt_in else ([], [])
-        oa_dois, oa_titles = _openalex_inputs(project, targets, refresh)
-        out(f"level 2: {len(dois)} DOIs planned" if opt_in else "level 2: skipped (no --opt-in)")
-        out(f"level 3: up to {len(ids)} Scopus ids planned" if opt_in else "level 3: skipped")
-        out(f"openalex: {len(oa_dois)} DOIs, {len(oa_titles)} titles planned")
-        out("note: DOIs that OpenAlex finds for DOI-less candidates are not counted above")
+        _dry_run(project, targets, opt_in=opt_in, refresh=refresh, out=out)
         return lines
 
     # Decision 9: DOI-less targets go to OpenAlex first, so a DOI it finds reaches Scopus.
@@ -407,13 +486,32 @@ def run_cascade(
     return lines
 
 
+def _check_flags(project: Project, opt_in: bool, scopus_budget: int | None) -> None:
+    """Refuse a flag combination before anything runs; the rules depend on the Search view."""
+    if search_view(project) == "STANDARD":
+        if opt_in:
+            raise ValidationError(
+                "--opt-in is not needed in a STANDARD project: the cascade asks Scopus for "
+                "RDF on its own. Run it without the flag."
+            )
+    elif opt_in and scopus_budget is None:
+        raise ValidationError("--opt-in needs an explicit --scopus-budget N (requests).")
+    elif scopus_budget is not None and not opt_in:
+        raise ValidationError("--scopus-budget only applies with --opt-in.")
+    if scopus_budget is not None and scopus_budget < 1:
+        raise ValidationError("--scopus-budget must be at least 1.")
+
+
 def cascade(
     slug: Annotated[str, typer.Argument(help="Project slug.")],
     opt_in: Annotated[
         bool,
         typer.Option(
             "--opt-in",
-            help="Enable Scopus levels 2 and 3 (and record their refusals). Needs --scopus-budget.",
+            help=(
+                "Enable Scopus levels 2 and 3 (and record their refusals). Needs "
+                "--scopus-budget. Not needed, and refused, in a STANDARD project."
+            ),
         ),
     ] = False,
     scopus_budget: Annotated[
@@ -439,18 +537,16 @@ def cascade(
     Levels 2 and 3 run only with --opt-in and --scopus-budget. Identifiers already
     answered by a sealed earlier run are not asked again. An unsealed Scopus run is not
     resumed; OpenAlex resumes a refusal-free unsealed run with an identical plan.
+
+    In a STANDARD project the cascade needs no flag: it asks Scopus Abstract Retrieval for
+    RDF once for every record that holds no answer, then fills the rest from OpenAlex.
     """
     # Imported here: cli.py imports this module to register the command.
     from prismabib.cli import _echo, _reporting_errors
 
     with _reporting_errors():
-        if opt_in and scopus_budget is None:
-            raise ValidationError("--opt-in needs an explicit --scopus-budget N (requests).")
-        if scopus_budget is not None and not opt_in:
-            raise ValidationError("--scopus-budget only applies with --opt-in.")
-        if scopus_budget is not None and scopus_budget < 1:
-            raise ValidationError("--scopus-budget must be at least 1.")
         project = Project.open(slug, root=root)
+        _check_flags(project, opt_in, scopus_budget)
         run_cascade(
             project,
             opt_in=opt_in,
