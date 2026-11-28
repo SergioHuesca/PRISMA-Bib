@@ -555,6 +555,75 @@ def write_sealed_cascade_run(
     return run_dir
 
 
+def write_sealed_rdf_run(
+    raw_dir: Path,
+    run_id: str,
+    answers: list[tuple[str, int, bytes]],
+    *,
+    fallback_opt_in: bool = False,
+    trigger: str = "search_view",
+) -> Path:
+    """Write one sealed RDF cascade run by hand (#490 Decision 20).
+
+    Args:
+        raw_dir: The project's ``raw/`` directory.
+        run_id: Directory name.
+        answers: ``(bare Scopus id, HTTP status, body)`` per response. A 200 body is stored as
+            ``response-NNNN.rdf`` byte for byte; any other is stored as a JSONL line.
+        fallback_opt_in: The manifest's flag (false for a run the Search view triggered).
+        trigger: The manifest's trigger.
+    """
+    from prismabib.capture.cascade import _stored_form, rdf_outcomes
+    from prismabib.capture.manifest import CascadeRunManifest
+
+    run_dir = raw_dir / "scopus-cascade" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    moment = "2026-11-02T00:00:00Z"
+    requests: list[dict[str, Any]] = []
+    for index, (ident, status, body) in enumerate(answers):
+        suffix, stored, encoding, raw_sha = _stored_form("application/rdf+xml", status, body)
+        name = f"response-{index:04d}{suffix}"
+        (run_dir / name).write_bytes(stored)
+        requests.append(
+            {
+                "index": index,
+                "file": name,
+                "sha256": hashlib.sha256(stored).hexdigest(),
+                "encoding": encoding,
+                "raw_sha256": raw_sha,
+                "view": "META",
+                "identifiers": [ident],
+                "http_status": status,
+                "retrieved_at": moment,
+                "outcomes": [o.model_dump() for o in rdf_outcomes(ident, status, body)],
+            }
+        )
+    files = [r["file"] for r in requests]
+    manifest = CascadeRunManifest.model_validate(
+        {
+            "run_id": run_id,
+            "started_at": moment,
+            "finished_at": moment,
+            "endpoint": "https://api.elsevier.com/content",
+            "client_version": "0.1.0",
+            "criteria_version": "1.0.0",
+            "fallback_opt_in": fallback_opt_in,
+            "trigger": trigger,
+            "response_media_type": "application/rdf+xml",
+            "api_key_used": False,
+            "requests_made": len(answers),
+            "stop_reason": "complete",
+            "requests": requests,
+            "payload_files": files,
+            "payload_sha256": hashlib.sha256(
+                b"".join((run_dir / name).read_bytes() for name in files)
+            ).hexdigest(),
+        }
+    )
+    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    return run_dir
+
+
 def write_sealed_openalex_run(
     raw_dir: Path,
     run_id: str,

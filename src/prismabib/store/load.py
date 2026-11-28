@@ -171,7 +171,7 @@ import polars as pl
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
-from prismabib.capture.cascade import _entry_ref, _outcomes
+from prismabib.capture.cascade import _entry_ref, _outcomes, rdf_outcomes
 from prismabib.capture.layout import (
     ABSTRACTS_DIRNAME,
     NON_RUN_DIRNAMES,
@@ -183,6 +183,7 @@ from prismabib.capture.layout import (
 )
 from prismabib.capture.manifest import (
     AbstractRunManifest,
+    CascadeRequest,
     CascadeRunManifest,
     FullTextRunManifest,
     OpenAlexOutcome,
@@ -192,6 +193,7 @@ from prismabib.capture.manifest import (
     OpenAlexSearchRunManifest,
     OpenAlexTitle,
     RunManifest,
+    opt_in_accepted,
 )
 from prismabib.capture.registrations import (
     RECORD_ID_PREFIX,
@@ -202,6 +204,7 @@ from prismabib.capture.registrations import (
     load_registration_events,
     supersede_registration,
 )
+from prismabib.capture.writer import payload_sha256
 from prismabib.countries import ALPHA2_TO_ALPHA3, normalise_country
 from prismabib.errors import LogError, StoreError, ValidationError
 from prismabib.fulltext.capture import sealed_fulltext_run_dirs
@@ -227,7 +230,7 @@ from prismabib.project import CONFLICT_RESOLUTIONS_FILENAME, MANUAL_ENTRIES_FILE
 from prismabib.source_mode import checked_mode
 from prismabib.source_mode import keyword_kind as _project_keyword_kind
 from prismabib.sources import openalex as _openalex
-from prismabib.sources.scopus import _as_list
+from prismabib.sources.scopus import RDF_MEDIA_TYPE, _as_list
 from prismabib.stage import PrismaStage
 from prismabib.store.checksums import TABLE_NAMES
 from prismabib.store.db import connect
@@ -2377,6 +2380,64 @@ def _cascade_institutions(raw: Any) -> tuple[_Institution, ...]:
     return tuple(rows)
 
 
+def _require_cascade_opt_in(manifest: CascadeRunManifest) -> None:
+    """A run sealed without the opt-in is refused, unless the Search view triggered it (#490)."""
+    if not opt_in_accepted(manifest.fallback_opt_in, manifest.trigger):
+        raise StoreError(
+            f"Cascade run {manifest.run_id} was sealed with fallback_opt_in false; a run of this "
+            "kind needs the opt-in (ADR 0041 Decision 6)."
+        )
+
+
+def _verified_cascade_bytes(
+    run_dir: Path, manifest: CascadeRunManifest, request: CascadeRequest
+) -> bytes:
+    """The stored bytes of one response, refused unless they match the sealed digests (#490).
+
+    Raises:
+        StoreError: If the file's digest, or the run's payload digest, is not the sealed one.
+    """
+    data = (run_dir / request.file).read_bytes()
+    if sha256(data).hexdigest() != request.sha256:
+        raise StoreError(
+            f"Cascade run {manifest.run_id} file {request.file} does not match its sealed "
+            "digest; the stored bytes were altered."
+        )
+    if payload_sha256(run_dir, manifest.payload_files) != manifest.payload_sha256:
+        raise StoreError(
+            f"Cascade run {manifest.run_id} does not match its sealed payload digest; "
+            "a stored file was altered."
+        )
+    return data
+
+
+def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRunManifest) -> None:
+    """Check one sealed RDF cascade run against its bytes (#490 Decisions 20 and 25).
+
+    The values reach the store tables in a later ticket. A 200 answer that could not be read is
+    a malformed entry, and the build goes on.
+
+    Raises:
+        StoreError: On altered bytes, or outcomes that disagree with the stored bytes.
+    """
+    for request in manifest.requests:
+        data = _verified_cascade_bytes(run_dir, manifest, request)
+        expected = rdf_outcomes(request.identifiers[0], request.http_status, data)
+        if expected != request.outcomes:
+            raise StoreError(
+                f"Cascade run {manifest.run_id} request {request.index}: the manifest outcomes "
+                "disagree with the stored response bytes."
+            )
+        if expected[0].outcome == "malformed":
+            relative_file = f"{SCOPUS_CASCADE_DIRNAME}/{manifest.run_id}/{request.file}"
+            acc.malformed_entries.append(
+                (manifest.run_id, relative_file, 0, None, _REASON_MALFORMED_CASCADE_BODY)
+            )
+            logger.warning(
+                "store.load.cascade_body_malformed", run_id=manifest.run_id, file=request.file
+            )
+
+
 def _load_cascade_run(acc: _Accumulator, run_dir: Path, index: _OpenAlexIndex) -> None:
     """Fold one sealed Scopus cascade run into ``acc`` (ADR 0041 Decisions 3 and 6).
 
@@ -2398,14 +2459,13 @@ def _load_cascade_run(acc: _Accumulator, run_dir: Path, index: _OpenAlexIndex) -
     except ValueError as exc:
         raise StoreError(f"Cascade run {run_dir.name} has an unreadable manifest: {exc}") from exc
     run_id = manifest.run_id
-    if not manifest.fallback_opt_in:
-        raise StoreError(
-            f"Cascade run {run_id} was sealed with fallback_opt_in false; a run of this kind "
-            "needs the opt-in (ADR 0041 Decision 6)."
-        )
+    _require_cascade_opt_in(manifest)
+    if manifest.response_media_type == RDF_MEDIA_TYPE:
+        _load_rdf_cascade_run(acc, run_dir, manifest)
+        return
     for request in manifest.requests:
         relative_file = f"{SCOPUS_CASCADE_DIRNAME}/{run_id}/{request.file}"
-        data = (run_dir / request.file).read_bytes()
+        data = _verified_cascade_bytes(run_dir, manifest, request)
         try:
             expected = _outcomes(
                 request.view, request.identifiers, request.http_status, data, request.file
