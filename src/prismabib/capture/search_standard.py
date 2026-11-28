@@ -50,10 +50,16 @@ from prismabib.capture.paging import (
     SplitPlan,
     page_entries,
     read_part,
-    split_by_year,
 )
 from prismabib.capture.progress import CaptureProgress
-from prismabib.capture.search_plan import MEASURED_SIZE
+from prismabib.capture.search_cap import (
+    RequestBudget,
+    RequestCapReachedError,
+    SearchStoppedError,
+    is_stop,
+)
+from prismabib.capture.search_counts import KeptCounts
+from prismabib.capture.search_plan import MEASURED_SIZE, counted_plan, requests_per_pass
 from prismabib.capture.writer import (
     _CURSOR_FILENAME,
     PartProgress,
@@ -162,10 +168,14 @@ class _Reader:
         tap: _BodyTap,
         notify: Callable[[CaptureProgress], None],
         cancel: threading.Event | None,
+        budget: RequestBudget,
+        kept: KeptCounts | None,
         resumed: bool,
     ) -> None:
         self.run_dir, self.state, self.client, self.tap = run_dir, state, client, tap
         self.notify, self.cancel, self.resumed = notify, cancel, resumed
+        self.budget, self.kept = budget, kept  # kept: the counts a new run started from
+        self.phase: Literal["recount", "read"] = "read"
         self.run_id, self.plan = run_dir.name, _plan_of(state)
         self.seen: list[set[str]] = [set() for _ in self.plan.parts]
         for page in state.pages:
@@ -193,16 +203,53 @@ class _Reader:
         """Recount (a resumed run), read every part, seal; any stop is recorded in the run."""
         try:
             if self.resumed:
+                self.require_cap_for_recount()
                 self.recount()
             on_plan(self.plan)
             self.read_all()
             return self.seal(criteria_version)
         except PrismabibError as exc:
             self.record_stop(exc)
+            if is_stop(exc):
+                raise self.budget.stopped(exc, self.stop_note()) from exc
             raise
+
+    def stop_note(self) -> str:
+        """What a cap or quota stop says about the run, by the point it came at."""
+        if self.phase == "recount":
+            return (
+                "The recount before reading is unfinished, so no page was read and the run stays "
+                "unfinished. The search can resume: the next call counts the whole query and "
+                "every part again in full."
+            )
+        if not self.state.pages:
+            return plan_needs(self.plan)
+        return (
+            "The pages read are kept and the run stays unsealed. The search can resume: search "
+            "again to continue without repeating any read."
+        )
+
+    def require_cap_for_recount(self) -> None:
+        """Refuse, before any request, a cap below the recount of every part plus one page."""
+        needed = len(self.plan.parts) + 2
+        if self.budget.cap is not None and self.budget.cap < needed:
+            raise SearchStoppedError(
+                f"The cap of {self.budget.cap:,} is below the {needed:,} requests a resumed run "
+                f"needs: the whole query and {len(self.plan.parts):,} part(s) are counted again, "
+                f"then one page is read. The smallest cap that can read a page is {needed:,}. No "
+                "request was sent and the run stays unfinished: the search can resume with a "
+                "larger cap."
+            )
+
+    def drop_counts(self) -> None:
+        """The run holds its split and a page, or has sealed: the kept counts are not needed."""
+        if self.kept is not None:
+            self.kept.remove()
+            self.kept = None
 
     def discard(self, reason: str) -> NoReturn:
         """Mark the run discarded with ``reason`` (its pages stay) and stop."""
+        self.drop_counts()
         self.state.discarded, self.state.discard_reason = True, reason
         _save_cursor_state(self.run_dir, self.state)
         raise RunDiscardedError(
@@ -212,10 +259,11 @@ class _Reader:
 
     def count(self, query: str) -> int:
         self.last_request = {"query": query, "start": None, "sort": None}
-        return self.client.count_total(query)
+        return self.budget.guard(self.client.count_total)(query)
 
     def recount(self) -> None:
         """Count the whole query and every part again, before any page; a changed total discards."""
+        self.phase = "recount"
         counted = [(self.state.query, self.plan.total)]
         counted += [(part.query, part.total) for part in self.plan.parts]
         for query, stored in counted:
@@ -224,11 +272,12 @@ class _Reader:
                     f"The query {query!r} now reports {now:,} records, not the {stored:,} the "
                     "run stored."
                 )
+        self.phase = "read"
 
     def fetch(self, query: str, offset: int, sort: str | None) -> JsonDict:
         """One page of a part; a total that differs from the stored one discards the run."""
         self.last_request = {"query": query, "start": offset, "sort": sort}
-        page = self.client.search_page(query, offset, sort)
+        page = self.budget.guard(self.client.search_page)(query, offset, sort)
         stored = next(p.total for p in self.plan.parts if p.query == query)
         if (now := extract_total_results(page)) != stored:
             self.discard(
@@ -259,6 +308,7 @@ class _Reader:
 
     def _keep(self, index: int, pass_number: int, offset: int, page: JsonDict) -> None:
         guard_writable(self.run_dir)
+        self.drop_counts()
         raw = f"raw-{index:02d}-pass{pass_number}-{offset:05d}.json"
         atomic_write_bytes(self.run_dir / raw, self.tap.body)
         name = f"page-{len(self.state.payload_files):04d}.jsonl"
@@ -376,6 +426,7 @@ class _Reader:
 
     def seal(self, criteria_version: str) -> RunManifest:
         self.require_complete()
+        self.drop_counts()
         self.write_paging_record(
             "sealed"
         )  # before the manifest: a crash between leaves it unsealed
@@ -445,16 +496,45 @@ def standard_summary(run_dir: Path) -> list[str]:
     return lines
 
 
-def _open_run(project: Project, query: str, client: ScopusClient, **kwargs: Any) -> _Reader:
-    """The newest unfinished STANDARD run of this query, to resume; else a new, counted one."""
+_COUNTING_UNFINISHED = (
+    "Counting is unfinished, so no page was read and nothing was sealed. The counts so far are "
+    "kept, and the search can resume: search again to continue counting."
+)
+
+
+def plan_needs(plan: SplitPlan) -> str:
+    """The stop note for a call that counted everything and could not read its first page."""
+    return (
+        f"Counting is complete, but no page was read: the plan needs {requests_per_pass(plan):,} "
+        "page requests for its first pass. The counts are kept, and the search can resume: "
+        "search again, with a larger cap if one was set."
+    )
+
+
+def _open_run(
+    project: Project, query: str, client: ScopusClient, budget: RequestBudget, **kwargs: Any
+) -> _Reader:
+    """The newest unfinished STANDARD run of this query, to resume; else a new, counted one.
+
+    A new run's directory is made only once its first page can be requested, so a stop before
+    that leaves counts (a file) and no run.
+    """
     found = _find_resumable_run(
         project.raw_dir, query=query, view="STANDARD", endpoint=ScopusClient.SEARCH_ENDPOINT
     )
     if found is not None:
         state = _load_cursor_state(found / _CURSOR_FILENAME)
-        return _Reader(found, state, client=client, resumed=True, **kwargs)
-    plan = split_by_year(query, client.count_total, last_year=datetime.now(UTC).year + 1)
-    return _Reader.new(project, query, plan, client=client, **kwargs)
+        return _Reader(
+            found, state, client=client, budget=budget, kept=None, resumed=True, **kwargs
+        )
+    kept = KeptCounts(project.raw_dir, query)
+    plan = counted_plan(query, client, budget, kept, unfinished=_COUNTING_UNFINISHED)
+    try:
+        if plan.parts:
+            budget.check()
+    except RequestCapReachedError as exc:
+        raise budget.stopped(exc, plan_needs(plan)) from exc
+    return _Reader.new(project, query, plan, client=client, budget=budget, kept=kept, **kwargs)
 
 
 def capture_standard_search(
@@ -466,6 +546,7 @@ def capture_standard_search(
     on_plan: Callable[[SplitPlan], None] | None = None,
     settings: Settings | None = None,
     rate_limiter: RateLimiter | None = None,
+    max_requests: int | None = None,
 ) -> RunManifest:
     """Run one STANDARD search: count and split, store the split, read each part (up to 5 passes), seal.
 
@@ -478,11 +559,16 @@ def capture_standard_search(
         on_plan: Called with the split after counting and before the first page is requested.
         settings: The keys to use; ``None`` reads the environment.
         rate_limiter: Injectable for tests; defaults to the Scopus default.
+        max_requests: Stop this call before a request once this many HTTP responses (counting
+            requests and retries included) were received; ``None`` sets no cap. A retried request
+            can overshoot it by at most 4.
 
     Returns:
         The sealed run's manifest.
 
     Raises:
+        SearchStoppedError: If ``max_requests`` or the weekly quota stopped the call; its message
+            says what was kept. The search can resume.
         IncompleteSearchError: If a part, or the union of the parts, falls short of its total.
         ConfigError: On a refusal that needs no request, or a year holding over 5,000 records.
         ValidationError: If the parts of a parent do not add up to it, or a page has no EID.
@@ -493,9 +579,9 @@ def capture_standard_search(
     require_capability(project, "scopus_search")
     settings = settings or Settings()
     resolved = check_search_can_start(project, settings, query)
-    tap = _BodyTap(settings)
+    tap, budget = _BodyTap(settings), RequestBudget(max_requests)
     with (
-        httpx.Client(timeout=30.0, event_hooks={"response": [tap]}) as http,
+        httpx.Client(timeout=30.0, event_hooks={"response": [budget, tap]}) as http,
         ScopusClient(
             settings, http_client=http, rate_limiter=rate_limiter or RateLimiter()
         ) as client,
@@ -504,6 +590,7 @@ def capture_standard_search(
             project,
             resolved,
             client,
+            budget,
             tap=tap,
             notify=on_progress or (lambda _p: None),
             cancel=cancel,

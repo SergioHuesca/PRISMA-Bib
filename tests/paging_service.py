@@ -71,6 +71,8 @@ class FakeScopus:
     page_total_shift: int = 0  # added to the total a page reports (a count stays true)
     extra: Collection[str] = ()  # served after the real records, never counted in a total
     no_eid: Collection[str] = ()  # served without their `eid`
+    lies: Mapping[str, int] = field(default_factory=dict)  # a count request's total, per query
+    respond: Callable[[int], httpx.Response | None] | None = None  # by 1-based request number
     requests: list[Request] = field(default_factory=list)
     bodies: list[bytes] = field(default_factory=list)  # every page body, as sent
 
@@ -106,6 +108,8 @@ class FakeScopus:
         )
         if start is not None and self.on_page is not None:
             self.on_page(self.requests[-1])
+        if self.respond is not None and (scripted := self.respond(len(self.requests))):
+            return scripted
         if self._refused():
             return httpx.Response(cast("int", self.status), json=_DENIED)
         found = self.eids(p["query"])
@@ -123,9 +127,10 @@ class FakeScopus:
         if not found:
             entries = [{"@_fa": "true", "error": "Result set was empty"}]
         shift = self.page_total_shift if start is not None else 0
+        total = len(found) + shift if start is not None else self.lies.get(p["query"], len(found))
         body = {
             "search-results": {
-                "opensearch:totalResults": str(len(found) + shift),
+                "opensearch:totalResults": str(total),
                 "opensearch:startIndex": str(start or 0),
                 "opensearch:itemsPerPage": str(len(entries)),
                 "entry": entries,

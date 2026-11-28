@@ -65,6 +65,7 @@ from prismabib.capture.registrations import (
     register_candidate,
     reverse_registration,
 )
+from prismabib.capture.search_cap import SearchStoppedError, refuse_cap_on_complete
 from prismabib.capture.search_plan import dry_run_plan, format_plan
 from prismabib.capture.search_standard import capture_standard_search, standard_summary
 from prismabib.capture.writer import capture_search, check_search_can_start
@@ -189,9 +190,10 @@ def _fail(exc: PrismabibError) -> NoReturn:
     # exists so that distinction survives to the surface.
     _echo_err(f"prismabib: {type(exc).__name__}")
     _echo_err(str(exc))
-    if isinstance(exc, QuotaExceededError):
+    if isinstance(exc, QuotaExceededError) and not isinstance(exc, SearchStoppedError):
         # search saves per page (cursor.json), enrich per batch and fulltext per
         # record (progress.json); the interrupted run stays unsealed and resumes.
+        # A STANDARD search stop words its own consequence (counting, dry run, plan).
         _echo_err(_QUOTA_RESUME_HINT)
     raise typer.Exit(code=_EXIT_KNOWN_ERROR)
 
@@ -544,6 +546,19 @@ def search(
             ),
         ),
     ] = False,
+    scopus_budget: Annotated[
+        int | None,
+        typer.Option(
+            "--scopus-budget",
+            min=1,
+            help=(
+                "STANDARD projects only: stop this call before a request once this many HTTP "
+                "responses were received, counting requests included. Every response counts, "
+                "retries included, so a retried request can overshoot the cap by at most 4. "
+                "A stop keeps the work, exits non-zero, and the search can resume."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Run (or resume) the Scopus capture into the immutable Layer 0 archive.
 
@@ -557,8 +572,9 @@ def search(
     with _reporting_errors():
         project = Project.open(slug, root=root)
         require_command(project, "search")  # before the banner: a refusal must not say "Capturing"
+        refuse_cap_on_complete(scopus_budget, search_view(project))
         if dry_run:
-            for line in format_plan(*dry_run_plan(project)):
+            for line in format_plan(*dry_run_plan(project, max_requests=scopus_budget)):
                 _echo(line)
             return
         check_search_can_start(project)  # every refusal that needs no request comes first
@@ -570,7 +586,9 @@ def search(
 
         try:
             with _capture_progress(_echo_err) as on_progress:
-                manifest = _capture(project, standard=standard, on_progress=on_progress)
+                manifest = _capture(
+                    project, standard=standard, on_progress=on_progress, cap=scopus_budget
+                )
         except KeyboardInterrupt:
             _echo_err()
             _echo_err(_interrupted_message(slug, standard=standard))
@@ -596,11 +614,17 @@ def _search_banner(slug: str, *, standard: bool) -> str:
 
 
 def _capture(
-    project: Project, *, standard: bool, on_progress: Callable[[CaptureProgress], None]
+    project: Project,
+    *,
+    standard: bool,
+    on_progress: Callable[[CaptureProgress], None],
+    cap: int | None,
 ) -> RunManifest:
     """Run the capture of the project's Search view; a STANDARD one prints its plan first."""
     if standard:
-        return capture_standard_search(project, on_progress=on_progress, on_plan=_echo_plan)
+        return capture_standard_search(
+            project, on_progress=on_progress, on_plan=_echo_plan, max_requests=cap
+        )
     return capture_search(project, on_progress=on_progress)
 
 
