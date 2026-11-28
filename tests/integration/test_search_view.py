@@ -340,8 +340,8 @@ def test_cli_search__refused_standard_search__prints_no_capturing_banner(
             ),
             encoding="utf-8",
         )
-    route = respx.route().respond(500)
-    with respx.mock:
+    with respx.mock:  # the route must live inside the mock, or it leaks into later tests
+        route = respx.route().respond(500)
         result = runner.invoke(app, ["search", "demo", "--root", str(tmp_path)])
     assert result.exit_code == 1
     assert "Capturing Scopus" not in result.output
