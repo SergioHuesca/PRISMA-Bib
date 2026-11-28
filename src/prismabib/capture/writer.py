@@ -558,6 +558,7 @@ def capture_search(
             never occur through this function's own code paths, since
             :func:`_find_resumable_run` never selects a sealed directory.
     """
+    require_capability(project, "scopus_search")  # also inside check_search_can_start
     notify = on_progress or (lambda _p: None)
     settings = settings or Settings()
     resolved_query = check_search_can_start(project, settings, query)

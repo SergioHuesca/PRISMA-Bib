@@ -706,6 +706,7 @@ def test_capability_table__every_capture_function__declares_a_capability() -> No
         "capture_openalex_search",
         "capture_scopus_cascade",
         "capture_search",
+        "capture_standard_search",
     ]
     assert all(m in sm.SOURCE_MODES for modes in sm.CAPABILITY_MODES.values() for m in modes)
 

@@ -78,6 +78,7 @@ from prismabib.errors import (
     ValidationError,
 )
 from prismabib.project import Project
+from prismabib.source_mode import require_capability
 from prismabib.sources.ratelimit import RateLimiter
 from prismabib.sources.scopus import JsonDict, ScopusClient, extract_total_results
 
@@ -489,6 +490,7 @@ def capture_standard_search(
         EntitlementError: On a 403, likewise.
         CaptureCancelledError: If ``cancel`` was set; the run is unsealed.
     """
+    require_capability(project, "scopus_search")
     settings = settings or Settings()
     resolved = check_search_can_start(project, settings, query)
     tap = _BodyTap(settings)
