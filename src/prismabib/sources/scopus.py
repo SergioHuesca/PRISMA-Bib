@@ -656,6 +656,25 @@ class ScopusClient:
         Raises:
             The same errors as :meth:`search`, plus :class:`UpstreamError` on a network failure.
         """
+        return self._count(query)
+
+    def count_total(self, query: str) -> int:
+        """Count the records ``query`` matches, for a STANDARD search's plan (#495).
+
+        One ``view=STANDARD`` request with ``count=1``, no ``cursor``, ``start`` or ``facets``,
+        never served from a cache. A 401 or 403 gives the search message (it names the Search
+        view setting), unlike :meth:`probe_size`.
+
+        Raises:
+            The same errors as :meth:`search`, plus :class:`UpstreamError` on a network failure.
+        """
+        try:
+            return self._count(query)[0]
+        except (AuthError, EntitlementError) as exc:
+            raise _as_search_refusal(exc, "STANDARD") from exc
+
+    def _count(self, query: str) -> tuple[int, str | None]:
+        """One uncached counting request: ``(total, X-RateLimit-Remaining or None)``."""
         params = {"query": query, "view": "STANDARD", "count": "1"}
         try:
             response = self._request_with_retry(self.SEARCH_ENDPOINT, params, view="STANDARD")

@@ -64,6 +64,7 @@ from prismabib.capture.registrations import (
     register_candidate,
     reverse_registration,
 )
+from prismabib.capture.search_plan import dry_run_plan, format_plan
 from prismabib.capture.writer import capture_search, check_search_can_start
 from prismabib.config import ProjectsRootSettings
 from prismabib.credentials import credentials_app, openalex_key_missing
@@ -525,6 +526,16 @@ def _capture_progress(emit: Callable[[str], None]) -> Iterator[Callable[[Capture
 def search(
     slug: Annotated[str, typer.Argument(help="Project slug to capture into.")],
     root: Annotated[Path | None, _ROOT_OPTION] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help=(
+                "STANDARD projects only: count the query by year, print the parts and the "
+                "planned requests per pass, and write nothing. Sends counting requests only."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Run (or resume) the Scopus capture into the immutable Layer 0 archive.
 
@@ -536,6 +547,10 @@ def search(
     with _reporting_errors():
         project = Project.open(slug, root=root)
         require_command(project, "search")  # before the banner: a refusal must not say "Capturing"
+        if dry_run:
+            for line in format_plan(*dry_run_plan(project)):
+                _echo(line)
+            return
         check_search_can_start(project)  # every refusal that needs no request comes first
 
         _echo_err(f"Capturing Scopus for project {slug!r} into {project.raw_dir}")
