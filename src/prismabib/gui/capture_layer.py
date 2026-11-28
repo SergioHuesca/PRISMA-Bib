@@ -113,6 +113,18 @@ def disk_status(runs: Iterable[tuple[bool, CaptureStatus | None]]) -> CaptureSta
     return discarded or CaptureStatus(CaptureState.NOT_STARTED)
 
 
+def _unsealed_status(run: Path) -> CaptureStatus | None:
+    """The status of an unsealed run, or ``None`` when it has no readable sidecar or no page."""
+    try:
+        cursor = _load_cursor_state(run / _CURSOR_FILENAME)
+    except (OSError, ValueError):
+        return None
+    if not cursor.payload_files:  # a run with no page is not shown (#494)
+        return None
+    state = CaptureState.DISCARDED if cursor.discarded else CaptureState.UNSEALED
+    return CaptureStatus(state, run.name, len(cursor.payload_files))
+
+
 def _scopus_runs(project: Project) -> Iterator[tuple[bool, CaptureStatus | None]]:
     raw = project.raw_dir
     for run in sorted(raw.iterdir()) if raw.is_dir() else []:
@@ -120,13 +132,8 @@ def _scopus_runs(project: Project) -> Iterator[tuple[bool, CaptureStatus | None]
             continue
         if is_sealed(run):
             yield True, None
-        elif (run / _CURSOR_FILENAME).is_file():
-            try:
-                cursor = _load_cursor_state(run / _CURSOR_FILENAME)
-            except (OSError, ValueError):
-                continue
-            state = CaptureState.DISCARDED if cursor.discarded else CaptureState.UNSEALED
-            yield False, CaptureStatus(state, run.name, len(cursor.payload_files))
+        elif (status := _unsealed_status(run)) is not None:
+            yield False, status
 
 
 def _disk(project: Project) -> CaptureStatus:

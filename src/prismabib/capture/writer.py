@@ -101,7 +101,7 @@ import hashlib
 import json
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -125,7 +125,12 @@ from prismabib.config import Settings, require_openalex_key, require_scopus_key
 from prismabib.errors import CaptureCancelledError, ConfigError, ValidationError
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
-from prismabib.search_view import STANDARD_MODE, search_view, standard_mode_error
+from prismabib.search_view import (
+    STANDARD_MODE,
+    SearchView,
+    search_view,
+    standard_mode_error,
+)
 from prismabib.source_mode import checked_mode, require_capability
 from prismabib.sources.cache import HttpCache
 from prismabib.sources.scopus import (
@@ -225,14 +230,20 @@ def _find_resumable_run(raw_dir: Path, *, query: str, view: str, endpoint: str) 
         ever a search run directory) or a sealed run (never resumed; see
         the module docstring).
     """
-    if not raw_dir.is_dir():
-        return None
+    matching = [
+        entry
+        for entry, state in _unfinished_runs(raw_dir)
+        if state.query == query and state.view == view and state.endpoint == endpoint
+    ]
+    return max(matching, key=lambda path: path.name) if matching else None
 
-    candidates: list[Path] = []
+
+def _unfinished_runs(raw_dir: Path) -> Iterator[tuple[Path, _CursorState]]:
+    """The unsealed, undiscarded runs with at least one page (a run with none is ignored)."""
+    if not raw_dir.is_dir():
+        return
     for entry in raw_dir.iterdir():
-        if not entry.is_dir() or entry.name in NON_RUN_DIRNAMES:
-            continue
-        if is_sealed(entry):
+        if not entry.is_dir() or entry.name in NON_RUN_DIRNAMES or is_sealed(entry):
             continue
         cursor_path = entry / _CURSOR_FILENAME
         if not cursor_path.is_file():
@@ -244,14 +255,35 @@ def _find_resumable_run(raw_dir: Path, *, query: str, view: str, endpoint: str) 
             # simply left alone (not deleted -- see the "never truncates or
             # deletes" rule this module follows throughout).
             continue
-        if state.discarded:
-            continue
-        if state.query == query and state.view == view and state.endpoint == endpoint:
-            candidates.append(entry)
+        if state.payload_files and not state.discarded:
+            yield entry, state
 
-    if not candidates:
-        return None
-    return max(candidates, key=lambda path: path.name)
+
+def _refuse_other_view_run(raw_dir: Path, *, query: str, view: str, endpoint: str) -> None:
+    """Discard the unfinished runs of this query in the other Search view and refuse (#490).
+
+    Called when no unfinished run in ``view`` exists. Nothing is deleted; the next search
+    starts a new run.
+
+    Raises:
+        ConfigError: If an unfinished run for ``query`` and ``endpoint`` is in another view.
+    """
+    others = [
+        (entry, state)
+        for entry, state in _unfinished_runs(raw_dir)
+        if state.query == query and state.endpoint == endpoint and state.view != view
+    ]
+    for entry, state in others:
+        state.discarded = True
+        _save_cursor_state(entry, state)
+    if others:
+        names = ", ".join(sorted(entry.name for entry, _ in others))
+        raise ConfigError(
+            f"This query has an unfinished search run in the {others[0][1].view} view ({names}), "
+            f"but the project's Search view is {view}. A project never mixes views, so the run "
+            f"is now marked discarded (its pages are kept) and nothing was requested. Search "
+            f"again to start a new {view} run."
+        )
 
 
 def _write_page(run_dir: Path, filename: str, page: JsonDict) -> None:
@@ -354,26 +386,55 @@ def _entry_count(page: JsonDict) -> int | None:
     return len(entries) if isinstance(entries, list) else None
 
 
-def _require_search_view_ready(project: Project, settings: Settings) -> None:
+def _require_search_view_ready(project: Project, settings: Settings) -> SearchView:
     """Refuse an invalid Search view, and a STANDARD search that cannot run, before any request.
 
-    A STANDARD search needs the source mode scopus+openalex and both keys. Until the STANDARD
-    capture exists (#496) a project that passes those checks is told so, and nothing is sent.
-    A COMPLETE project passes through unchanged.
+    A STANDARD search needs the source mode scopus+openalex and both keys.
+
+    Returns:
+        The project's Search view.
 
     Raises:
         ConfigError: On an invalid or sealed-conflicting view, or any STANDARD refusal.
     """
-    if search_view(project) != "STANDARD":
-        return
-    mode = checked_mode(project)
-    if mode != STANDARD_MODE:
-        raise standard_mode_error(mode)
-    require_openalex_key(settings)
-    require_scopus_key(settings)
-    raise ConfigError(
-        "A STANDARD search is not available yet in this version. Nothing was requested."
-    )
+    view = search_view(project)
+    if view == "STANDARD":
+        mode = checked_mode(project)
+        if mode != STANDARD_MODE:
+            raise standard_mode_error(mode)
+        require_openalex_key(settings)
+        require_scopus_key(settings)
+    return view
+
+
+def check_search_can_start(
+    project: Project, settings: Settings | None = None, query: str | None = None
+) -> str:
+    """Every refusal of a search that can be made before the first request, in order.
+
+    ``prismabib search`` calls it before it prints its banner; :func:`capture_search` calls it
+    again (it has no effect the second time). It may mark an unfinished run of the other Search
+    view discarded (see :func:`_refuse_other_view_run`).
+
+    Returns:
+        The query to run: ``query``, or the one built from the project's ``[query]`` table.
+
+    Raises:
+        ConfigError: On any refusal, including a STANDARD search, which is not available yet (#496).
+    """
+    require_capability(project, "scopus_search")
+    settings = settings or Settings()
+    view = _require_search_view_ready(project, settings)
+    require_scopus_key(settings)  # before any run directory exists or request is made
+    resolved = query if query is not None else build_query_for_project(project)
+    endpoint = ScopusClient.SEARCH_ENDPOINT
+    if _find_resumable_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint) is None:
+        _refuse_other_view_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint)
+    if view == "STANDARD":
+        raise ConfigError(
+            "A STANDARD search is not available yet in this version. Nothing was requested."
+        )
+    return resolved
 
 
 def capture_search(
@@ -437,12 +498,9 @@ def capture_search(
             never occur through this function's own code paths, since
             :func:`_find_resumable_run` never selects a sealed directory.
     """
-    require_capability(project, "scopus_search")
     notify = on_progress or (lambda _p: None)
     settings = settings or Settings()
-    _require_search_view_ready(project, settings)  # a STANDARD search never reaches the requests
-    require_scopus_key(settings)  # before any run directory exists or request is made
-    resolved_query = query if query is not None else build_query_for_project(project)
+    resolved_query = check_search_can_start(project, settings, query)
     view = "COMPLETE"
     endpoint = ScopusClient.SEARCH_ENDPOINT
 

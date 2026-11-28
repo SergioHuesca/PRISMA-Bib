@@ -717,6 +717,8 @@ def translate(exc: BaseException) -> UserMessage:
     """Turn any exception into a sentence and the next step; never a traceback."""
     kind = _classify(exc)
     sentence = SENTENCES[kind] or str(exc)
+    if getattr(exc, "search_request", False):  # a refused search: the library names the cause
+        sentence = f"{sentence} {exc}"
     next_step = NEXT_STEPS[kind]
     if kind is ErrorClass.VERSION:
         version = exc if isinstance(exc, ProjectVersionError) else None

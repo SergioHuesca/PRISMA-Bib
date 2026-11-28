@@ -28,7 +28,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
-from typing import Any, Literal, Self, TypeVar
+from typing import Any, Literal, Self, TypeVar, cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -369,6 +369,31 @@ def _with_refusal(exc: _E, response: httpx.Response) -> _E:
     return exc
 
 
+#: Starts the closing paragraph of a 403 message; a search drops it (STANDARD is no fallback there).
+_FALLBACK_NOTE = "prismabib will not silently retry at a lesser view."
+
+
+def _as_search_refusal(
+    exc: AuthError | EntitlementError, view: str
+) -> AuthError | EntitlementError:
+    """Rewrite a 401 or 403 of a ``search`` request to name the Search view setting (#490).
+
+    Only a search is rewritten: cascade, abstract and size-check calls share the status code
+    but not the cause. The type, ``http_status`` and ``response_message`` are kept, and
+    ``search_request`` lets the GUI show this message instead of its fixed key sentence.
+    """
+    note = (
+        f"This was a search with the Search view setting {view} ([search] view in "
+        f"project.toml). The key may lack the entitlement to the {view} view."
+    )
+    text = str(exc).split(_FALLBACK_NOTE)[0].rstrip()
+    rewritten: Any = type(exc)(f"{text}\n\n{note}")
+    rewritten.http_status = getattr(exc, "http_status", None)
+    rewritten.response_message = getattr(exc, "response_message", None)
+    rewritten.search_request = True
+    return cast("AuthError | EntitlementError", rewritten)
+
+
 def _response_message(response: httpx.Response) -> str:
     """The server's own refusal text: ``service-error.status.statusText``, else the body."""
     named = _entitlement_name(response, None)
@@ -606,7 +631,12 @@ class ScopusClient:
                 "count": str(self.PAGE_SIZE),
                 "cursor": cursor,
             }
-            page = self._get(self.SEARCH_ENDPOINT, params, view=view, validate=_require_search_page)
+            try:
+                page = self._get(
+                    self.SEARCH_ENDPOINT, params, view=view, validate=_require_search_page
+                )
+            except (AuthError, EntitlementError) as exc:
+                raise _as_search_refusal(exc, view) from exc
             yield page
 
             next_cursor = extract_next_cursor(page)

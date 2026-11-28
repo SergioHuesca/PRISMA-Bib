@@ -64,7 +64,7 @@ from prismabib.capture.registrations import (
     register_candidate,
     reverse_registration,
 )
-from prismabib.capture.writer import capture_search
+from prismabib.capture.writer import capture_search, check_search_can_start
 from prismabib.config import ProjectsRootSettings
 from prismabib.credentials import credentials_app, openalex_key_missing
 from prismabib.errors import (
@@ -536,7 +536,7 @@ def search(
     with _reporting_errors():
         project = Project.open(slug, root=root)
         require_command(project, "search")  # before the banner: a refusal must not say "Capturing"
-        search_view(project)  # an invalid or sealed-conflicting view is refused before the banner
+        check_search_can_start(project)  # every refusal that needs no request comes first
 
         _echo_err(f"Capturing Scopus for project {slug!r} into {project.raw_dir}")
         _echo_err(

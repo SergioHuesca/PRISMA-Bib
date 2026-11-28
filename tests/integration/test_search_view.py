@@ -19,6 +19,7 @@ from prismabib.cli import app
 from prismabib.config import Settings
 from prismabib.errors import ConfigError
 from prismabib.project import Project
+from prismabib.query import build_query_for_project
 from prismabib.search_view import search_view
 
 pytestmark = pytest.mark.integration
@@ -308,3 +309,40 @@ def test_cli__view_differs_from_a_sealed_run__every_command_that_reads_it_refuse
     result = runner.invoke(app, [command, "demo", "--root", str(tmp_path)])
     assert result.exit_code == 1
     assert "sealed" in result.output
+
+
+@pytest.mark.parametrize("unfinished_view", [None, "COMPLETE"])
+def test_cli_search__refused_standard_search__prints_no_capturing_banner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unfinished_view: str | None
+) -> None:
+    """Both refusals (not available yet, other-view unfinished run) come before the banner."""
+    monkeypatch.setenv("SCOPUS_API_KEY", _SCOPUS)
+    monkeypatch.setenv("OPENALEX_API_KEY", _OPENALEX)
+    project = _project(tmp_path, "STANDARD")
+    toml = project.root / "project.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace("terms = []", 'terms = ["carbon"]', 1),
+        encoding="utf-8",
+    )
+    if unfinished_view:
+        run = project.raw_dir / "20260101T000000Z-aaaaaaaa"
+        run.mkdir(parents=True)
+        (run / "page-0000.jsonl").write_text("{}\n", encoding="utf-8")
+        (run / "cursor.json").write_text(
+            json.dumps(
+                {
+                    "query": build_query_for_project(project),
+                    "view": unfinished_view,
+                    "endpoint": "https://api.elsevier.com/content/search/scopus",
+                    "started_at": "2026-11-01T00:00:00Z",
+                    "payload_files": ["page-0000.jsonl"],
+                }
+            ),
+            encoding="utf-8",
+        )
+    route = respx.route().respond(500)
+    with respx.mock:
+        result = runner.invoke(app, ["search", "demo", "--root", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "Capturing Scopus" not in result.output
+    assert route.call_count == 0
