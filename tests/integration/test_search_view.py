@@ -17,7 +17,7 @@ from prismabib import source_mode as sm
 from prismabib.capture.writer import capture_search
 from prismabib.cli import app
 from prismabib.config import Settings
-from prismabib.errors import ConfigError
+from prismabib.errors import AuthError, ConfigError
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
 from prismabib.search_view import search_view
@@ -204,15 +204,16 @@ def test_capture_search__standard_in_mode_scopus__refused_before_any_request(
 
 @respx.mock
 @pytest.mark.parametrize("mode", [None, "scopus+openalex"])
-def test_capture_search__standard_passes_setup__says_not_available_yet_and_sends_nothing(
+def test_capture_search__standard_passes_setup__goes_on_to_count_in_the_standard_view(
     tmp_path: Path, mode: str | None
 ) -> None:
-    """No source setting counts as scopus+openalex; there is no request and no run directory."""
+    """No source setting counts as scopus+openalex; the first request is a STANDARD count (#496)."""
     project = _project(tmp_path, "STANDARD", mode)
-    route = respx.route().respond(500)
-    with pytest.raises(ConfigError, match="not available yet"):
+    route = respx.route().respond(401, json={"service-error": {"status": {"statusText": "no"}}})
+    with pytest.raises(AuthError, match="Search view setting"):
         capture_search(project, query=_QUERY, settings=_settings())
-    _assert_nothing_sent(project, route)
+    assert [c.request.url.params["view"] for c in route.calls] == ["STANDARD"]
+    assert not project.raw_dir.exists() or not any(project.raw_dir.iterdir())
 
 
 @respx.mock
@@ -311,11 +312,11 @@ def test_cli__view_differs_from_a_sealed_run__every_command_that_reads_it_refuse
     assert "sealed" in result.output
 
 
-@pytest.mark.parametrize("unfinished_view", [None, "COMPLETE"])
+@pytest.mark.parametrize("unfinished_view", ["COMPLETE"])
 def test_cli_search__refused_standard_search__prints_no_capturing_banner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unfinished_view: str | None
 ) -> None:
-    """Both refusals (not available yet, other-view unfinished run) come before the banner."""
+    """The refusal of an other-view unfinished run comes before the banner."""
     monkeypatch.setenv("SCOPUS_API_KEY", _SCOPUS)
     monkeypatch.setenv("OPENALEX_API_KEY", _OPENALEX)
     project = _project(tmp_path, "STANDARD")

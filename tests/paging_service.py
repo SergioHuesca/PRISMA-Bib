@@ -1,0 +1,92 @@
+"""A fake STANDARD Scopus search service for #496 and later tickets (synthetic data only).
+
+It serves counts (``count=1``) and offset pages (``start``) of a query from records per year, counts
+every request it gets, and can lose records, refuse the key, or leak a secret into a body.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
+
+import httpx
+import respx
+
+from tests.paging_helpers import years_in
+
+_DENIED = {"service-error": {"status": {"statusCode": "AUTHORIZATION_ERROR", "statusText": "no"}}}
+
+
+def eid(year: int, n: int) -> str:
+    return f"2-s2.0-{year}{n:05d}"
+
+
+@dataclass
+class Request:
+    query: str
+    start: int | None
+    count: int
+    sort: str | None
+    view: str
+    params: Mapping[str, str]
+
+
+@dataclass
+class FakeScopus:
+    """Records per year; ``drop`` EIDs are never served; ``status`` refuses every request."""
+
+    per_year: Mapping[int, int]
+    drop: Collection[str] = ()
+    status: int | None = None
+    leak: str | None = None
+    before_first_page: Callable[[], None] | None = None
+    requests: list[Request] = field(default_factory=list)
+    bodies: list[bytes] = field(default_factory=list)  # every page body, as sent
+
+    def eids(self, query: str) -> list[str]:
+        first, last = years_in(query)
+        return [
+            eid(y, n)
+            for y, k in sorted(self.per_year.items())
+            if first <= y <= last
+            for n in range(k)
+        ]
+
+    @property
+    def pages(self) -> list[Request]:
+        return [r for r in self.requests if r.start is not None]
+
+    def install(self, url: str) -> respx.Route:
+        """Mount on the active ``respx.mock`` (call inside it, or the route leaks)."""
+        return respx.get(url).mock(side_effect=self._answer)
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        p = request.url.params
+        start = int(p["start"]) if "start" in p else None
+        if start is not None and not self.pages and self.before_first_page is not None:
+            self.before_first_page()
+        self.requests.append(
+            Request(p["query"], start, int(p["count"]), p.get("sort"), p["view"], dict(p))
+        )
+        if self.status is not None:
+            return httpx.Response(self.status, json=_DENIED)
+        found = self.eids(p["query"])
+        served = [e for e in found if e not in self.drop]
+        window = served[start : start + int(p["count"])] if start is not None else []
+        entries: list[dict[str, str]] = [{"eid": e, "dc:title": f"Title {e}"} for e in window]
+        if self.leak is not None and entries:
+            entries[0]["dc:title"] = self.leak
+        if not found:
+            entries = [{"@_fa": "true", "error": "Result set was empty"}]
+        body = {
+            "search-results": {
+                "opensearch:totalResults": str(len(found)),
+                "opensearch:startIndex": str(start or 0),
+                "opensearch:itemsPerPage": str(len(entries)),
+                "entry": entries,
+            }
+        }
+        response = httpx.Response(200, json=body)
+        if start is not None:
+            self.bodies.append(response.content)
+        return response

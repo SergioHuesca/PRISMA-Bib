@@ -24,6 +24,8 @@ class CaptureProgress:
     pages_done: int
     records_seen: int
     total_results: int | None
+    #: A STANDARD search (#496): read by offset, no cursor is saved, so the words differ.
+    standard: bool = False
 
 
 __all__ = ["CaptureProgress"]

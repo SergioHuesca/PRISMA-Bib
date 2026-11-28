@@ -533,6 +533,8 @@ class ScopusClient:
     #: record is gone" (see :class:`RecordNotFoundError`).
     ABSTRACT_URL_PREFIX = ABSTRACT_ENDPOINT_TEMPLATE.partition("{scopus_id}")[0]
     PAGE_SIZE = 25
+    #: Scopus refuses an offset request whose ``start`` plus ``count`` exceeds this.
+    MAX_START_PLUS_COUNT = 5_000
     MAX_ATTEMPTS = 5
 
     def __init__(
@@ -673,9 +675,45 @@ class ScopusClient:
         except (AuthError, EntitlementError) as exc:
             raise _as_search_refusal(exc, "STANDARD") from exc
 
+    def search_page(self, query: str, start: int, sort: str | None) -> JsonDict:
+        """Read one page of a STANDARD search by offset (#496): no cursor, never from a cache.
+
+        Args:
+            query: The part's query.
+            start: The offset of the first record; ``start`` plus the page size may not exceed
+                :data:`MAX_START_PLUS_COUNT`.
+            sort: ``None`` for the default order, or a ``sort`` value such as ``+orig-load-date``.
+
+        Raises:
+            ValidationError: If ``start`` is out of range (no request is sent), or on a bad page.
+            AuthError: On a 401, with the search message.
+            EntitlementError: On a 403, with the search message.
+            The other errors of :meth:`search`.
+        """
+        if not 0 <= start <= self.MAX_START_PLUS_COUNT - self.PAGE_SIZE:
+            raise ValidationError(
+                f"start {start} plus the page size {self.PAGE_SIZE} exceeds the "
+                f"{self.MAX_START_PLUS_COUNT:,} records Scopus reads of one query; no request sent."
+            )
+        params = {
+            "query": query,
+            "view": "STANDARD",
+            "count": str(self.PAGE_SIZE),
+            "start": str(start),
+            **({"sort": sort} if sort else {}),
+        }
+        try:
+            return self._uncached(params)[0]
+        except (AuthError, EntitlementError) as exc:
+            raise _as_search_refusal(exc, "STANDARD") from exc
+
     def _count(self, query: str) -> tuple[int, str | None]:
         """One uncached counting request: ``(total, X-RateLimit-Remaining or None)``."""
-        params = {"query": query, "view": "STANDARD", "count": "1"}
+        page, response = self._uncached({"query": query, "view": "STANDARD", "count": "1"})
+        return extract_total_results(page), response.headers.get("X-RateLimit-Remaining")
+
+    def _uncached(self, params: dict[str, str]) -> tuple[JsonDict, httpx.Response]:
+        """One search request that never reads or writes the cache, and its parsed page."""
         try:
             response = self._request_with_retry(self.SEARCH_ENDPOINT, params, view="STANDARD")
         except httpx.HTTPError as exc:
@@ -684,7 +722,7 @@ class ScopusClient:
         self.network_requests += 1
         page = _parse_json(response.content)
         _require_search_page(page)
-        return extract_total_results(page), response.headers.get("X-RateLimit-Remaining")
+        return page, response
 
     def abstract(self, record_id: str) -> JsonDict:
         """Fetch the full Abstract Retrieval record for one Scopus record.

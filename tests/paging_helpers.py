@@ -5,6 +5,21 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+_OPEN = 10**6
+
+
+def years_in(query: str) -> tuple[int, int]:
+    """The closed year range a query's last clause selects; a query with no clause selects all."""
+    if (m := re.search(r"PUBYEAR = (\d+)$", query)) is not None:
+        return int(m[1]), int(m[1])
+    if (m := re.search(r"PUBYEAR > (\d+) AND PUBYEAR < (\d+)$", query)) is not None:
+        return int(m[1]) + 1, int(m[2]) - 1
+    if (m := re.search(r"PUBYEAR < (\d+)$", query)) is not None:
+        return -_OPEN, int(m[1]) - 1
+    if (m := re.search(r"PUBYEAR > (\d+)$", query)) is not None:
+        return int(m[1]) + 1, _OPEN
+    return -_OPEN, _OPEN
+
 
 class FakeCounter:
     """Answers a count request from records per year; keeps every query it was asked."""
@@ -25,15 +40,6 @@ class FakeCounter:
         self.queries.append(query)
         if query in self.lies:
             return self.lies[query]
-        if (m := re.search(r"PUBYEAR = (\d+)$", query)) is not None:
-            return self._years(int(m[1]), int(m[1]))
-        if (m := re.search(r"PUBYEAR > (\d+) AND PUBYEAR < (\d+)$", query)) is not None:
-            return self._years(int(m[1]) + 1, int(m[2]) - 1)
-        if (m := re.search(r"PUBYEAR < (\d+)$", query)) is not None:
-            return self._years(-(10**6), int(m[1]) - 1)
-        if (m := re.search(r"PUBYEAR > (\d+)$", query)) is not None:
-            return self._years(int(m[1]) + 1, 10**6)
-        return sum(self.per_year.values()) + self.unyeared
-
-    def _years(self, first: int, last: int) -> int:
-        return sum(n for year, n in self.per_year.items() if first <= year <= last)
+        first, last = years_in(query)
+        total = sum(n for year, n in self.per_year.items() if first <= year <= last)
+        return total + (self.unyeared if (first, last) == (-_OPEN, _OPEN) else 0)

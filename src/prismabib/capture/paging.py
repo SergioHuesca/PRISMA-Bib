@@ -12,8 +12,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from prismabib.errors import ConfigError, ValidationError
+from prismabib.sources.scopus import ScopusClient
 
 #: Most records a range of several years may hold; a single year may hold up to MAX_YEAR.
 MAX_PART = 1_000
@@ -128,3 +130,64 @@ def split_by_year(
             raise splitter.refuse_year(label, edge.total)
     parts.extend([low, *splitter.bisect(first_year, last_year, middle), high])
     return SplitPlan(total, tuple(parts))
+
+
+#: Returns one page of a part: ``(part query, offset, sort)``; ``sort`` is ``None`` for the default order.
+Fetch = Callable[[str, int, "str | None"], dict[str, Any]]
+
+#: Records on one page of a STANDARD search.
+PAGE_SIZE = ScopusClient.PAGE_SIZE
+#: Scopus refuses a request whose ``start`` plus ``count`` exceeds this.
+MAX_START_PLUS_COUNT = ScopusClient.MAX_START_PLUS_COUNT
+
+
+class EntryWithoutEidError(ValidationError):
+    """A page holds an entry with no ``eid``; none of that page is kept and the call stops."""
+
+
+def page_entries(page: dict[str, Any]) -> list[dict[str, Any]]:
+    """The records of a page; the empty-result placeholder (an entry with ``error``) is none."""
+    results = page.get("search-results")
+    entries = results.get("entry", []) if isinstance(results, dict) else []
+    entries = entries if isinstance(entries, list) else [entries]
+    return [e for e in entries if isinstance(e, dict) and "error" not in e]
+
+
+def read_pass(
+    fetch: Fetch,
+    part: Part,
+    sort: str | None,
+    seen: set[str],
+    *,
+    on_page: Callable[[int, dict[str, Any]], None] | None = None,
+) -> int:
+    """Read ``part`` once from offset 0, in one sort order, adding each record's EID to ``seen``.
+
+    The pass ends at the part's total, at an empty page, or as soon as ``seen`` holds the
+    part's total. ``on_page`` is called with each page's offset and page after its EIDs are kept.
+
+    Returns:
+        The entries read, repeated ones included; minus the new EIDs, that is the repeated entries.
+
+    Raises:
+        EntryWithoutEidError: If a page holds an entry with no ``eid``; nothing of it is added.
+    """
+    read, offset = 0, 0
+    while offset < part.total and offset + PAGE_SIZE <= MAX_START_PLUS_COUNT:
+        page = fetch(part.query, offset, sort)
+        entries = page_entries(page)
+        if not entries:
+            break
+        if any(not isinstance(e.get("eid"), str) for e in entries):
+            raise EntryWithoutEidError(
+                f"A page of {part.query!r} at offset {offset} holds an entry with no eid; it was "
+                "not kept and the search stops. Search again to request that page again."
+            )
+        seen.update(e["eid"] for e in entries)
+        read += len(entries)
+        if on_page is not None:
+            on_page(offset, page)
+        if len(seen) >= part.total:
+            break
+        offset += PAGE_SIZE
+    return read

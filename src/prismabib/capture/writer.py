@@ -97,6 +97,7 @@ surface is unchanged.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import shutil
@@ -104,6 +105,7 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, ParamSpec, cast
 
 import structlog
 from pydantic import BaseModel
@@ -142,8 +144,18 @@ from prismabib.sources.scopus import (
 
 logger = structlog.get_logger(__name__)
 
+_P = ParamSpec("_P")
+
 _META_SUFFIX = ".meta.json"
 _CURSOR_FILENAME = "cursor.json"
+
+
+class StoredPart(BaseModel):
+    """One part of a STANDARD search's split, as stored with the run before its first page (#496)."""
+
+    query: str
+    total: int
+    label: str
 
 
 class _CursorState(BaseModel):
@@ -173,6 +185,11 @@ class _CursorState(BaseModel):
 
     #: Set by :func:`prismabib.capture.discard.discard_run`; a discarded run is never resumed.
     discarded: bool = False
+
+    #: STANDARD search only (#496): the unsplit query's total and the split, stored before the
+    #: first page is requested. ``None`` and empty for a COMPLETE run.
+    total_results: int | None = None
+    parts: list[StoredPart] = []
 
 
 def _load_cursor_state(cursor_path: Path) -> _CursorState:
@@ -420,7 +437,7 @@ def check_search_can_start(
         The query to run: ``query``, or the one built from the project's ``[query]`` table.
 
     Raises:
-        ConfigError: On any refusal, including a STANDARD search, which is not available yet (#496).
+        ConfigError: On any refusal.
     """
     require_capability(project, "scopus_search")
     settings = settings or Settings()
@@ -430,13 +447,30 @@ def check_search_can_start(
     endpoint = ScopusClient.SEARCH_ENDPOINT
     if _find_resumable_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint) is None:
         _refuse_other_view_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint)
-    if view == "STANDARD":
-        raise ConfigError(
-            "A STANDARD search is not available yet in this version. Nothing was requested."
-        )
     return resolved
 
 
+def _by_search_view(
+    complete: Callable[_P, RunManifest],
+) -> Callable[_P, RunManifest]:
+    """Send a STANDARD project's search to its own reader; ``complete`` is the cursor search.
+
+    Not a branch inside :func:`capture_search`: that function's complexity may only shrink.
+    The import is local because the STANDARD module builds on this one.
+    """
+
+    @functools.wraps(complete)
+    def dispatch(*args: Any, **kwargs: Any) -> RunManifest:
+        if search_view(args[0]) == "STANDARD":
+            from prismabib.capture.search_standard import capture_standard_search
+
+            return capture_standard_search(*args, **kwargs)
+        return complete(*args, **kwargs)
+
+    return cast("Callable[_P, RunManifest]", dispatch)
+
+
+@_by_search_view
 def capture_search(
     project: Project,
     *,
