@@ -145,6 +145,10 @@ MAX_START_PLUS_COUNT = ScopusClient.MAX_START_PLUS_COUNT
 class EntryWithoutEidError(ValidationError):
     """A page holds an entry with no ``eid``; none of that page is kept and the call stops."""
 
+    def __init__(self, message: str, *, query: str, offset: int, entries: int) -> None:
+        super().__init__(message)
+        self.query, self.offset, self.entries = query, offset, entries
+
 
 def page_entries(page: dict[str, Any]) -> list[dict[str, Any]]:
     """The records of a page; the empty-result placeholder (an entry with ``error``) is none."""
@@ -161,8 +165,9 @@ def read_pass(
     seen: set[str],
     *,
     on_page: Callable[[int, dict[str, Any]], None] | None = None,
+    start: int = 0,
 ) -> int:
-    """Read ``part`` once from offset 0, in one sort order, adding each record's EID to ``seen``.
+    """Read ``part`` once from offset ``start``, in one sort order, adding each record's EID to ``seen``.
 
     The pass ends at the part's total, at an empty page, or as soon as ``seen`` holds the
     part's total. ``on_page`` is called with each page's offset and page after its EIDs are kept.
@@ -173,7 +178,7 @@ def read_pass(
     Raises:
         EntryWithoutEidError: If a page holds an entry with no ``eid``; nothing of it is added.
     """
-    read, offset = 0, 0
+    read, offset = 0, start
     while offset < part.total and offset + PAGE_SIZE <= MAX_START_PLUS_COUNT:
         page = fetch(part.query, offset, sort)
         entries = page_entries(page)
@@ -182,7 +187,10 @@ def read_pass(
         if any(not isinstance(e.get("eid"), str) for e in entries):
             raise EntryWithoutEidError(
                 f"A page of {part.query!r} at offset {offset} holds an entry with no eid; it was "
-                "not kept and the search stops. Search again to request that page again."
+                "not kept and the search stops. Search again to request that page again.",
+                query=part.query,
+                offset=offset,
+                entries=len(entries),
             )
         seen.update(e["eid"] for e in entries)
         read += len(entries)
@@ -222,18 +230,29 @@ def read_part(
     seen: set[str],
     *,
     on_page: Callable[[int, int, dict[str, Any]], None] | None = None,
+    on_pass: Callable[[PassResult], None] | None = None,
+    resume: tuple[int, int] = (1, 0),
 ) -> list[PassResult]:
     """Read ``part`` in up to :data:`MAX_PASSES` passes until ``seen`` holds its total.
 
     ``seen`` is the union over the passes (it may start non-empty). ``on_page`` is called with
-    the pass number, the page's offset and the page. A part that is already complete is not read.
+    the pass number, the page's offset and the page; ``on_pass`` with each finished pass. A part
+    that is already complete is not read.
+
+    ``resume`` is ``(number, offset)`` of the first pass to read. A non-zero offset is a pass that
+    an earlier call cut short: it continues there, in its own sort order, and does not count among
+    the :data:`MAX_PASSES` passes of this call (#498).
     """
+    first, offset = resume
     results: list[PassResult] = []
-    for number in range(1, MAX_PASSES + 1):
+    for number in range(first, first + MAX_PASSES + (offset > 0)):
         if len(seen) >= part.total:
             break
         sort, before = PASS_SORTS[(number - 1) % len(PASS_SORTS)], len(seen)
         hook = None if on_page is None else functools.partial(on_page, number)
-        read = read_pass(fetch, part, sort, seen, on_page=hook)
+        read = read_pass(fetch, part, sort, seen, on_page=hook, start=offset)
+        offset = 0
         results.append(PassResult(number, sort, read, len(seen) - before, len(seen)))
+        if on_pass is not None:
+            on_pass(results[-1])
     return results

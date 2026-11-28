@@ -469,6 +469,11 @@ def _render_progress(emit: Callable[[str], None]) -> Callable[[CaptureProgress],
     def render(progress: CaptureProgress) -> None:
         if progress.event == "started":
             emit(f"Run {progress.run_id} started.")
+        elif progress.event == "resumed" and progress.standard:
+            emit(
+                f"Resuming run {progress.run_id}: {progress.pages_done} page(s) already in "
+                "Layer 0 -- they are not read again."
+            )
         elif progress.event == "resumed":
             emit(
                 f"Resuming run {progress.run_id}: {progress.pages_done} page(s) already in "
@@ -608,8 +613,9 @@ def _echo_plan(plan: SplitPlan) -> None:
 def _interrupted_message(slug: str, *, standard: bool) -> str:
     if standard:
         return (
-            "Interrupted. Every page already read is in Layer 0, but the run is not sealed and "
-            f"`prismabib search {slug}` starts a new run."
+            "Interrupted. Every page already read is in Layer 0 and the run is not sealed -- "
+            f"re-run `prismabib search {slug}` to resume it: the query is counted again, then "
+            "reading continues at the next unread page."
         )
     return (
         "Interrupted. Every page already fetched is in Layer 0 and the cursor is "

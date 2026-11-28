@@ -158,6 +158,24 @@ class StoredPart(BaseModel):
     label: str
 
 
+class StoredPage(BaseModel):
+    """One page of a STANDARD run: where it came from, and its raw body (#498)."""
+
+    file: str
+    part: int
+    pass_number: int
+    offset: int
+    raw: str
+    sha256: str
+
+
+class PartProgress(BaseModel):
+    """Where a STANDARD part stands: passes finished, and the next unread offset of the next one."""
+
+    passes_done: int = 0
+    next_offset: int = 0
+
+
 class _CursorState(BaseModel):
     """The resumable ``cursor.json`` sidecar for one in-progress (unsealed) run.
 
@@ -190,6 +208,14 @@ class _CursorState(BaseModel):
     #: first page is requested. ``None`` and empty for a COMPLETE run.
     total_results: int | None = None
     parts: list[StoredPart] = []
+    #: STANDARD only (#498): each page with its part, pass and raw body; each part's progress; the
+    #: finished passes; why the run was discarded; refused requests; pages with an entry lacking an EID.
+    pages: list[StoredPage] = []
+    progress: list[PartProgress] = []
+    pass_log: list[dict[str, Any]] = []
+    discard_reason: str | None = None
+    refused: list[dict[str, Any]] = []
+    no_eid: list[dict[str, Any]] = []
 
 
 def _load_cursor_state(cursor_path: Path) -> _CursorState:

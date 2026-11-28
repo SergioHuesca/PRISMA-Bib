@@ -26,7 +26,7 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NoReturn, cast
 from urllib.parse import quote_plus
 
 import httpx
@@ -37,11 +37,15 @@ from prismabib.capture.layout import (
     RUN_MANIFEST_FILENAME,
     atomic_write_bytes,
     guard_writable,
+    is_sealed,
     new_run_id,
 )
 from prismabib.capture.manifest import RunManifest
 from prismabib.capture.openalex import ApiKeyInBodyError
 from prismabib.capture.paging import (
+    PAGE_SIZE,
+    EntryWithoutEidError,
+    Part,
     PassResult,
     SplitPlan,
     page_entries,
@@ -51,19 +55,30 @@ from prismabib.capture.paging import (
 from prismabib.capture.progress import CaptureProgress
 from prismabib.capture.search_plan import MEASURED_SIZE
 from prismabib.capture.writer import (
+    _CURSOR_FILENAME,
+    PartProgress,
+    StoredPage,
     StoredPart,
     _CursorState,
     _entry_count,
+    _find_resumable_run,
+    _load_cursor_state,
     _save_cursor_state,
     _write_page,
     check_search_can_start,
     payload_sha256,
 )
 from prismabib.config import Settings, require_scopus_key
-from prismabib.errors import CaptureCancelledError, ValidationError
+from prismabib.errors import (
+    AuthError,
+    CaptureCancelledError,
+    EntitlementError,
+    PrismabibError,
+    ValidationError,
+)
 from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
-from prismabib.sources.scopus import JsonDict, ScopusClient
+from prismabib.sources.scopus import JsonDict, ScopusClient, extract_total_results
 
 logger = structlog.get_logger(__name__)
 
@@ -74,6 +89,10 @@ PAGING_RECORD_VERSION = 1
 
 class IncompleteSearchError(ValidationError):
     """A STANDARD search did not reach the API's total; it is unsealed and its work is kept."""
+
+
+class RunDiscardedError(ValidationError):
+    """A STANDARD run whose data can no longer be trusted: marked discarded, its pages kept."""
 
 
 def _canonical(value: object) -> bytes:
@@ -118,86 +137,174 @@ def _pass_record(index: int, result: PassResult) -> dict[str, Any]:
     }
 
 
+def _eids_of(page_file: Path) -> set[str]:
+    """The EIDs of a stored page (one canonical-JSON entry per line)."""
+    lines = page_file.read_text(encoding="utf-8").splitlines()
+    return {json.loads(line)["eid"] for line in lines if line}
+
+
+def _plan_of(state: _CursorState) -> SplitPlan:
+    parts = tuple(Part(p.query, p.total, p.label) for p in state.parts)
+    return SplitPlan(cast("int", state.total_results), parts)
+
+
 class _Reader:
-    """One STANDARD run: its directory, its state sidecar, and what each part has yielded."""
+    """One STANDARD run, new or resumed: its directory, its sidecar, and what each part holds."""
 
     def __init__(
         self,
-        project: Project,
-        query: str,
-        plan: SplitPlan,
+        run_dir: Path,
+        state: _CursorState,
         *,
         client: ScopusClient,
         tap: _BodyTap,
         notify: Callable[[CaptureProgress], None],
         cancel: threading.Event | None,
+        resumed: bool,
     ) -> None:
-        self.plan, self.client, self.tap, self.notify, self.cancel = (
-            plan,
-            client,
-            tap,
-            notify,
-            cancel,
-        )
-        self.run_id = new_run_id()
-        self.run_dir = project.raw_dir / self.run_id
-        self.run_dir.mkdir(parents=True)
-        self.state = _CursorState(
+        self.run_dir, self.state, self.client, self.tap = run_dir, state, client, tap
+        self.notify, self.cancel, self.resumed = notify, cancel, resumed
+        self.run_id, self.plan = run_dir.name, _plan_of(state)
+        self.seen: list[set[str]] = [set() for _ in self.plan.parts]
+        for page in state.pages:
+            self.seen[page.part] |= _eids_of(run_dir / page.file)
+        self.entries_read = 0  # by this call
+        self.last_request: dict[str, Any] = {}
+
+    @classmethod
+    def new(cls, project: Project, query: str, plan: SplitPlan, **kwargs: Any) -> _Reader:
+        run_dir = project.raw_dir / new_run_id()
+        run_dir.mkdir(parents=True)
+        state = _CursorState(
             query=query,
             view="STANDARD",
             endpoint=ScopusClient.SEARCH_ENDPOINT,
             started_at=datetime.now(UTC),
             total_results=plan.total,
             parts=[StoredPart(query=p.query, total=p.total, label=p.label) for p in plan.parts],
+            progress=[PartProgress() for _ in plan.parts],
         )
-        _save_cursor_state(self.run_dir, self.state)  # the split, before the first page
-        self.seen: list[set[str]] = [set() for _ in plan.parts]
-        self.raw: list[dict[str, str]] = []
-        self.passes: list[dict[str, Any]] = []
-        self.entries_read = 0
+        _save_cursor_state(run_dir, state)  # the split, before the first page
+        return cls(run_dir, state, resumed=False, **kwargs)
+
+    def run(self, criteria_version: str, on_plan: Callable[[SplitPlan], None]) -> RunManifest:
+        """Recount (a resumed run), read every part, seal; any stop is recorded in the run."""
+        try:
+            if self.resumed:
+                self.recount()
+            on_plan(self.plan)
+            self.read_all()
+            return self.seal(criteria_version)
+        except PrismabibError as exc:
+            self.record_stop(exc)
+            raise
+
+    def discard(self, reason: str) -> NoReturn:
+        """Mark the run discarded with ``reason`` (its pages stay) and stop."""
+        self.state.discarded, self.state.discard_reason = True, reason
+        _save_cursor_state(self.run_dir, self.state)
+        raise RunDiscardedError(
+            f"{reason} The run is marked discarded (its pages are kept); search again to start "
+            "a new run."
+        )
+
+    def count(self, query: str) -> int:
+        self.last_request = {"query": query, "start": None, "sort": None}
+        return self.client.count_total(query)
+
+    def recount(self) -> None:
+        """Count the whole query and every part again, before any page; a changed total discards."""
+        counted = [(self.state.query, self.plan.total)]
+        counted += [(part.query, part.total) for part in self.plan.parts]
+        for query, stored in counted:
+            if (now := self.count(query)) != stored:
+                self.discard(
+                    f"The query {query!r} now reports {now:,} records, not the {stored:,} the "
+                    "run stored."
+                )
+
+    def fetch(self, query: str, offset: int, sort: str | None) -> JsonDict:
+        """One page of a part; a total that differs from the stored one discards the run."""
+        self.last_request = {"query": query, "start": offset, "sort": sort}
+        page = self.client.search_page(query, offset, sort)
+        stored = next(p.total for p in self.plan.parts if p.query == query)
+        if (now := extract_total_results(page)) != stored:
+            self.discard(
+                f"A page of {query!r} at offset {offset} reports {now:,} records, not the "
+                f"{stored:,} the run stored."
+            )
+        return page
 
     def read_all(self) -> None:
-        self.notify(CaptureProgress("started", self.run_id, 0, 0, self.plan.total, standard=True))
+        event: Literal["started", "resumed"] = "resumed" if self.resumed else "started"
+        pages = len(self.state.pages)
+        self.notify(CaptureProgress(event, self.run_id, pages, 0, self.plan.total, standard=True))
         for index, part in enumerate(self.plan.parts):
-            if part.total == 0:
-                continue  # a part with no records is complete and is not read
-            results = read_part(
-                self.client.search_page,
+            progress = self.state.progress[index]
+            read_part(
+                self.fetch,
                 part,
                 self.seen[index],
                 on_page=functools.partial(self._keep, index),
+                on_pass=functools.partial(self._pass_done, index),
+                resume=(progress.passes_done + 1, progress.next_offset),
             )
-            self.passes += [_pass_record(index, result) for result in results]
+
+    def _pass_done(self, index: int, result: PassResult) -> None:
+        self.state.progress[index] = PartProgress(passes_done=result.number)
+        self.state.pass_log.append(_pass_record(index, result))
+        _save_cursor_state(self.run_dir, self.state)
 
     def _keep(self, index: int, pass_number: int, offset: int, page: JsonDict) -> None:
         guard_writable(self.run_dir)
-        name = f"raw-{index:02d}-pass{pass_number}-{offset:05d}.json"
-        atomic_write_bytes(self.run_dir / name, self.tap.body)
-        self.raw.append({"file": name, "sha256": hashlib.sha256(self.tap.body).hexdigest()})
-        filename = f"page-{len(self.state.payload_files):04d}.jsonl"
-        _write_page(self.run_dir, filename, page)
-        self.state.payload_files.append(filename)
+        raw = f"raw-{index:02d}-pass{pass_number}-{offset:05d}.json"
+        atomic_write_bytes(self.run_dir / raw, self.tap.body)
+        name = f"page-{len(self.state.payload_files):04d}.jsonl"
+        _write_page(self.run_dir, name, page)
+        digest = hashlib.sha256(self.tap.body).hexdigest()
+        self.state.payload_files.append(name)
+        self.state.pages.append(
+            StoredPage(
+                file=name,
+                part=index,
+                pass_number=pass_number,
+                offset=offset,
+                raw=raw,
+                sha256=digest,
+            )
+        )
+        self.state.progress[index] = PartProgress(
+            passes_done=pass_number - 1, next_offset=offset + PAGE_SIZE
+        )
         _save_cursor_state(self.run_dir, self.state)
         self.entries_read += len(page_entries(page))
+        self._report(page)
+        self._check_surplus(index)
+        if self.cancel is not None and self.cancel.is_set():
+            raise CaptureCancelledError(f"capture of run {self.run_id} cancelled; resume it later.")
+
+    def _report(self, page: JsonDict) -> None:
+        pages = len(self.state.payload_files)
         logger.info(
             "capture.page_written",
             run_id=self.run_id,
-            page_index=len(self.state.payload_files) - 1,
+            page_index=pages - 1,
             result_count=_entry_count(page),
             total_results=self.plan.total,
         )
         self.notify(
             CaptureProgress(
-                "page",
-                self.run_id,
-                len(self.state.payload_files),
-                self.entries_read,
-                self.plan.total,
-                standard=True,
+                "page", self.run_id, pages, self.entries_read, self.plan.total, standard=True
             )
         )
-        if self.cancel is not None and self.cancel.is_set():
-            raise CaptureCancelledError(f"capture of run {self.run_id} cancelled; resume it later.")
+
+    def _check_surplus(self, index: int) -> None:
+        part = self.plan.parts[index]
+        if len(self.seen[index]) > part.total:
+            self.discard(
+                f"{part.label}: {len(self.seen[index]):,} distinct records read, more than the "
+                f"{part.total:,} the part reports."
+            )
 
     def require_complete(self) -> None:
         """Raise unless every part holds its own total and the parts together hold the query's."""
@@ -209,8 +316,8 @@ class _Reader:
         if gaps:
             raise IncompleteSearchError(
                 f"The search is not complete, so it is not sealed and nothing uses it. "
-                f"Missing (or surplus) records by part -- {'; '.join(gaps)}. "
-                "The pages read are kept."
+                f"Missing records by part -- {'; '.join(gaps)}. The pages read are kept; "
+                "search again to read the incomplete parts in 5 more passes."
             )
         distinct = len(set().union(*self.seen))
         if distinct != self.plan.total:
@@ -219,31 +326,57 @@ class _Reader:
                 f"{self.plan.total:,} the whole query reports, so the search is not sealed."
             )
 
-    def paging_record(self) -> dict[str, Any]:
-        repeated = sum(p["repeated"] for p in self.passes)
+    def paging_record(self, outcome: str, reason: str | None) -> dict[str, Any]:
+        state = self.state
         body: dict[str, Any] = {
             "version": PAGING_RECORD_VERSION,
-            "query": self.state.query,
+            "query": state.query,
             "view": "STANDARD",
             "total": self.plan.total,
             "beyond_measured_size": self.plan.total > MEASURED_SIZE,
+            "outcome": outcome,
+            "reason": reason,
             "parts": [
                 {"query": p.query, "label": p.label, "total": p.total, "distinct": len(seen)}
                 for p, seen in zip(self.plan.parts, self.seen, strict=True)
             ],
-            "passes": self.passes,
-            "repeated_entries": repeated,
-            "raw_files": self.raw,
+            "passes": state.pass_log,
+            "repeated_entries": sum(p["repeated"] for p in state.pass_log),
+            "refused": state.refused,
+            "entries_without_eid": state.no_eid,
+            "raw_files": [{"file": p.raw, "sha256": p.sha256} for p in state.pages],
         }
         return {**body, "digest": hashlib.sha256(_canonical(body)).hexdigest()}
 
-    def seal(self, criteria_version: str) -> RunManifest:
-        self.require_complete()
+    def write_paging_record(self, outcome: str, reason: str | None = None) -> None:
         guard_writable(self.run_dir)
+        record = self.paging_record(outcome, reason)
         atomic_write_bytes(
             self.run_dir / PAGING_RECORD_FILENAME,
-            json.dumps(self.paging_record(), indent=2, sort_keys=True).encode() + b"\n",
-        )  # before the manifest: a crash between the two leaves an unsealed run
+            json.dumps(record, indent=2, sort_keys=True).encode() + b"\n",
+        )
+
+    def record_stop(self, exc: PrismabibError) -> None:
+        """Keep what a stop tells about the run: refused request, EID-less page, outcome."""
+        if is_sealed(self.run_dir):
+            return
+        if isinstance(exc, EntryWithoutEidError):
+            entry = {"query": exc.query, "start": exc.offset, "entries": exc.entries}
+            self.state.no_eid.append(entry)
+        elif isinstance(exc, AuthError | EntitlementError):
+            refusal = {**self.last_request, "error": type(exc).__name__, "message": str(exc)}
+            self.state.refused.append(refusal)
+        _save_cursor_state(self.run_dir, self.state)
+        outcome = "discarded" if self.state.discarded else "stopped"
+        if isinstance(exc, IncompleteSearchError):
+            outcome = "incomplete"
+        self.write_paging_record(outcome, self.state.discard_reason or str(exc))
+
+    def seal(self, criteria_version: str) -> RunManifest:
+        self.require_complete()
+        self.write_paging_record(
+            "sealed"
+        )  # before the manifest: a crash between leaves it unsealed
         files = self.state.payload_files
         manifest = RunManifest(
             run_id=self.run_id,
@@ -285,6 +418,18 @@ def standard_summary(run_dir: Path) -> list[str]:
     if record["beyond_measured_size"]:
         lines.append(f"size           beyond the measured size of {MEASURED_SIZE:,} records")
     return lines
+
+
+def _open_run(project: Project, query: str, client: ScopusClient, **kwargs: Any) -> _Reader:
+    """The newest unfinished STANDARD run of this query, to resume; else a new, counted one."""
+    found = _find_resumable_run(
+        project.raw_dir, query=query, view="STANDARD", endpoint=ScopusClient.SEARCH_ENDPOINT
+    )
+    if found is not None:
+        state = _load_cursor_state(found / _CURSOR_FILENAME)
+        return _Reader(found, state, client=client, resumed=True, **kwargs)
+    plan = split_by_year(query, client.count_total, last_year=datetime.now(UTC).year + 1)
+    return _Reader.new(project, query, plan, client=client, **kwargs)
 
 
 def capture_standard_search(
@@ -329,25 +474,21 @@ def capture_standard_search(
             settings, http_client=http, rate_limiter=rate_limiter or RateLimiter()
         ) as client,
     ):
-        plan = split_by_year(resolved, client.count_total, last_year=datetime.now(UTC).year + 1)
-        reader = _Reader(
+        reader = _open_run(
             project,
             resolved,
-            plan,
-            client=client,
+            client,
             tap=tap,
             notify=on_progress or (lambda _p: None),
             cancel=cancel,
         )
-        if on_plan is not None:
-            on_plan(plan)
-        reader.read_all()
-    return reader.seal(project.criteria.version)
+        return reader.run(project.criteria.version, on_plan or (lambda _p: None))
 
 
 __all__ = [
     "PAGING_RECORD_FILENAME",
     "IncompleteSearchError",
+    "RunDiscardedError",
     "capture_standard_search",
     "standard_summary",
 ]

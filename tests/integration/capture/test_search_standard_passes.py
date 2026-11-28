@@ -105,4 +105,5 @@ def test_search__a_record_lost_in_every_pass__stops_at_five_and_reports_the_miss
     assert first_pages == [None, _LOAD, None, _LOAD, None]
     (run_dir,) = [d for d in project.raw_dir.iterdir() if d.is_dir()]
     assert not (run_dir / RUN_MANIFEST_FILENAME).exists()
-    assert not (run_dir / PAGING_RECORD_FILENAME).exists()
+    record = json.loads((run_dir / PAGING_RECORD_FILENAME).read_text(encoding="utf-8"))
+    assert record["outcome"] == "incomplete"  # #498: the outcome is recorded in an unsealed run

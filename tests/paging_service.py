@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
+from typing import cast
 
 import httpx
 import respx
@@ -42,6 +43,11 @@ class FakeScopus:
     repeat: Mapping[str | None, Collection[str]] = field(default_factory=dict)  # served twice
     leak: str | None = None
     before_first_page: Callable[[], None] | None = None
+    on_page: Callable[[Request], None] | None = None  # after each page request is recorded
+    refuse_after_pages: int | None = None  # `status` applies only once this many pages were asked
+    page_total_shift: int = 0  # added to the total a page reports (a count stays true)
+    extra: Collection[str] = ()  # served after the real records, never counted in a total
+    no_eid: Collection[str] = ()  # served without their `eid`
     requests: list[Request] = field(default_factory=list)
     bodies: list[bytes] = field(default_factory=list)  # every page body, as sent
 
@@ -62,6 +68,11 @@ class FakeScopus:
         """Mount on the active ``respx.mock`` (call inside it, or the route leaks)."""
         return respx.get(url).mock(side_effect=self._answer)
 
+    def _refused(self) -> bool:
+        return self.status is not None and (
+            self.refuse_after_pages is None or len(self.pages) > self.refuse_after_pages
+        )
+
     def _answer(self, request: httpx.Request) -> httpx.Response:
         p = request.url.params
         start = int(p["start"]) if "start" in p else None
@@ -70,21 +81,28 @@ class FakeScopus:
         self.requests.append(
             Request(p["query"], start, int(p["count"]), p.get("sort"), p["view"], dict(p))
         )
-        if self.status is not None:
-            return httpx.Response(self.status, json=_DENIED)
+        if start is not None and self.on_page is not None:
+            self.on_page(self.requests[-1])
+        if self._refused():
+            return httpx.Response(cast("int", self.status), json=_DENIED)
         found = self.eids(p["query"])
         sort = p.get("sort")
         gone, twice = {*self.drop, *self.lose.get(sort, ())}, self.repeat.get(sort, ())
         served = [x for e in found if e not in gone for x in [e] * (2 if e in twice else 1)]
+        served += list(self.extra) if found else []
         window = served[start : start + int(p["count"])] if start is not None else []
         entries: list[dict[str, str]] = [{"eid": e, "dc:title": f"Title {e}"} for e in window]
+        for entry in entries:
+            if entry["eid"] in self.no_eid:
+                del entry["eid"]
         if self.leak is not None and entries:
             entries[0]["dc:title"] = self.leak
         if not found:
             entries = [{"@_fa": "true", "error": "Result set was empty"}]
+        shift = self.page_total_shift if start is not None else 0
         body = {
             "search-results": {
-                "opensearch:totalResults": str(len(found)),
+                "opensearch:totalResults": str(len(found) + shift),
                 "opensearch:startIndex": str(start or 0),
                 "opensearch:itemsPerPage": str(len(entries)),
                 "entry": entries,

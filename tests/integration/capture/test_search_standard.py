@@ -183,7 +183,8 @@ def test_search__a_record_the_service_loses__is_not_sealed_and_no_reader_takes_i
             _run(project)
     (run_dir,) = _run_dirs(project)
     assert not (run_dir / RUN_MANIFEST_FILENAME).exists()
-    assert not (run_dir / PAGING_RECORD_FILENAME).exists()
+    record = json.loads((run_dir / PAGING_RECORD_FILENAME).read_text(encoding="utf-8"))
+    assert record["outcome"] == "incomplete"  # #498: the outcome is recorded in an unsealed run
     assert list(run_dir.glob("page-*.jsonl"))  # the work is kept
     assert _sealed_run_dirs(project.raw_dir) == []
     assert _sealed_search_run_dirs(project.raw_dir) == []
