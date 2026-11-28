@@ -89,6 +89,7 @@ from prismabib.project import Project
 from prismabib.report.export import ExportResult, export_project
 from prismabib.report.fill import fill_manuscript
 from prismabib.report.methods import orphaned_decisions_text
+from prismabib.search_view import SearchView, search_view
 from prismabib.source_commands import register_source_commands
 from prismabib.source_mode import SourceMode, git_user_name, require_command
 from prismabib.store.load import StoreStats, build_store
@@ -258,6 +259,34 @@ class _Sources(StrEnum):
     both = "scopus+openalex"
 
 
+class _Views(StrEnum):
+    """The two values of ``--search-view``; the strings are the ``[search] view`` values."""
+
+    complete = "COMPLETE"
+    standard = "STANDARD"
+
+
+def _view_value(view: _Views | None) -> SearchView | None:
+    return None if view is None else view.value
+
+
+def _check_view_of_existing(project: Project, asked: _Views | None) -> None:
+    """``init`` never rewrites a project: a Search view that contradicts the recorded one is refused."""
+    recorded = search_view(project)
+    if asked is not None and asked.value != recorded:
+        raise ConfigError(
+            f"Project {project.slug!r} has Search view {recorded}, not {asked.value}. `init` "
+            "never rewrites a project; edit [search] in project.toml before the first search "
+            "is sealed."
+        )
+
+
+def _echo_standard_view(project: Project) -> None:
+    """Name the Search view at ``init`` only when it is not the default (no new line for COMPLETE)."""
+    if search_view(project) == "STANDARD":
+        _echo("Search view: STANDARD (fixed once a search is sealed; edit [search] before that)")
+
+
 def _stdin_is_tty() -> bool:
     """Whether ``init`` may ask questions (ADR 0042 Decision 2); a seam for tests."""
     return sys.stdin.isatty()
@@ -338,6 +367,17 @@ def init(
             show_default=False,
         ),
     ] = None,
+    search_view_option: Annotated[
+        _Views | None,
+        typer.Option(
+            "--search-view",
+            help=(
+                "Search view of a NEW project: COMPLETE (default) or STANDARD (scopus+openalex "
+                "only). Fixed once a search is sealed."
+            ),
+            show_default=False,
+        ),
+    ] = None,
     root: Annotated[Path | None, _ROOT_OPTION] = None,
 ) -> None:
     """Create projects/<slug>/ and tell you which two files to edit next.
@@ -368,12 +408,20 @@ def init(
                     f"`init` never rewrites a project; to change the mode run "
                     f"`prismabib sources {slug} --set {sources.value} --actor NAME`."
                 )
+            _check_view_of_existing(
+                Project(slug=slug, root=projects_root / slug), search_view_option
+            )
         else:
             mode, not_sure = _choose_source_mode(sources)
             actor_name = _choose_actor(actor)
         if mode is not None:
             project = create_project(
-                slug, title=title, root=projects_root, source_mode=mode, reviewer=actor_name or ""
+                slug,
+                title=title,
+                root=projects_root,
+                source_mode=mode,
+                reviewer=actor_name or "",
+                search_view=_view_value(search_view_option),
             )
         else:
             project = Project.init(slug, title=title, root=projects_root)
@@ -383,6 +431,7 @@ def init(
             _echo(
                 f"Sources mode: {mode} (recorded by {actor_name}; change it with `prismabib sources`)"
             )
+        _echo_standard_view(project)
         if not_sure:
             for note in not_sure_notes(slug):
                 _echo(note)
@@ -487,6 +536,7 @@ def search(
     with _reporting_errors():
         project = Project.open(slug, root=root)
         require_command(project, "search")  # before the banner: a refusal must not say "Capturing"
+        search_view(project)  # an invalid or sealed-conflicting view is refused before the banner
 
         _echo_err(f"Capturing Scopus for project {slug!r} into {project.raw_dir}")
         _echo_err(

@@ -40,6 +40,7 @@ from pydantic import ValidationError as PydanticValidationError
 from prismabib.asjc import KNOWN_ABBREVS
 from prismabib.config import ProjectsRootSettings
 from prismabib.errors import ConfigError
+from prismabib.search_view import SearchView, require_standard_creation, search_table_text
 from prismabib.source_mode import (
     SourceMode,
     checked_mode,
@@ -532,6 +533,7 @@ class Project:
         root: Path | None = None,
         source_mode: SourceMode | None = None,
         actor: str | None = None,
+        search_view: SearchView | None = None,
     ) -> Project:
         """Create (or reuse) the full §2.3 project skeleton.
 
@@ -554,6 +556,8 @@ class Project:
                 when ``project.toml`` already exists, which is never rewritten.
             actor: The named person recorded in the first source-mode event; required with
                 ``source_mode``.
+            search_view: ``"STANDARD"`` writes a ``[search]`` table; ``None`` and ``"COMPLETE"``
+                write nothing (the project is COMPLETE). Ignored when ``project.toml`` exists.
 
         Returns:
             A :class:`Project` handle onto the (now-existing) skeleton.
@@ -565,6 +569,7 @@ class Project:
         """
         if source_mode is not None and not (actor or "").strip():
             raise ConfigError("a source mode needs a named actor for its first event.")
+        require_standard_creation(source_mode, search_view)
         projects_root = _resolve_projects_root(root)
         project_root = projects_root / slug
 
@@ -575,7 +580,8 @@ class Project:
         new_project = not project_toml_path.exists()
         if new_project:
             project_toml_path.write_text(
-                _default_project_toml(slug, title, source_mode), encoding="utf-8"
+                _default_project_toml(slug, title, source_mode) + search_table_text(search_view),
+                encoding="utf-8",
             )
 
         criteria_yaml_path = project_root / "criteria.yaml"

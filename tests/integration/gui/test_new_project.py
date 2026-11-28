@@ -127,6 +127,56 @@ def test_new_project__answer__creates_the_matching_mode(
     assert created[0].source_mode == mode
 
 
+_FILL = "Also fill missing fields of Scopus records from OpenAlex"
+
+
+def _answer(view: pn.Column, access: str, *, fill: bool = True) -> pn.widgets.Widget:
+    _w(view, pn.widgets.RadioButtonGroup, "Do you have Scopus access?").value = access
+    _w(view, pn.widgets.CheckBoxGroup, _FILL).value = [_FILL] if fill else []
+    return _w(view, pn.widgets.RadioButtonGroup, "Search view")
+
+
+def test_new_project__search_view__asked_only_when_the_answer_gives_both_sources() -> None:
+    view = build_new_project(Path("unused"))
+    assert _answer(view, "No").visible is False
+    assert _answer(view, "Yes").visible is True
+    assert _answer(view, "Yes", fill=False).visible is False
+    assert _answer(view, "Not sure").visible is False
+
+
+def test_new_project__standard_chosen__is_written_and_shown_in_the_stepper(
+    tmp_path: Path,
+) -> None:
+    created: list[Project] = []
+    view = build_new_project(tmp_path, on_created=created.append)
+    _fill(view, "One", access="Yes")
+    _answer(view, "Yes").value = "STANDARD"
+    _create(view)
+    assert '[search]\nview = "STANDARD"' in (tmp_path / "one" / "project.toml").read_text("utf-8")
+    stepper = _stepper(created[0])
+    next(b for n, b in _steps(stepper).items() if n.startswith("Source mode")).clicks += 1
+    assert "Search view: STANDARD." in _text(stepper)
+
+
+def test_new_project__default_view__writes_no_search_table(tmp_path: Path) -> None:
+    view = build_new_project(tmp_path)
+    _fill(view, "One", access="Yes")
+    _create(view)
+    assert "[search]" not in (tmp_path / "one" / "project.toml").read_text(encoding="utf-8")
+
+
+def test_new_project__standard_left_in_a_hidden_control__is_not_written(tmp_path: Path) -> None:
+    """STANDARD chosen, then the answer changed to a mode that cannot use it: COMPLETE results."""
+    created: list[Project] = []
+    view = build_new_project(tmp_path, on_created=created.append)
+    _fill(view, "One", access="Yes")
+    _answer(view, "Yes").value = "STANDARD"
+    _answer(view, "No")
+    _create(view)
+    assert created[0].source_mode == "openalex"
+    assert "[search]" not in (created[0].root / "project.toml").read_text(encoding="utf-8")
+
+
 # -- the stepper ---------------------------------------------------------------------------------
 
 

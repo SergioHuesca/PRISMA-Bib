@@ -15,6 +15,7 @@ from prismabib.gui import service
 from prismabib.gui.path_limit import path_refusal
 from prismabib.onboarding import source_mode_from_answer
 from prismabib.project import Project
+from prismabib.search_view import STANDARD_MODE, SearchView, search_view
 from prismabib.source_mode import SourceMode
 
 SCOPUS_CHOICES: Final = ("Yes", "No", "Not sure")
@@ -66,6 +67,33 @@ def mode_for_choice(choice: str | None, *, fill_gaps: bool) -> SourceMode:
     return source_mode_from_answer(choice, fill_gaps=fill_gaps)
 
 
+VIEW_CHOICES: Final = ("COMPLETE", "STANDARD")
+
+
+def view_offered(choice: str | None, *, fill_gaps: bool) -> bool:
+    """Whether the Search view is asked: only when the answer gives scopus+openalex."""
+    return (
+        choice in SCOPUS_CHOICES and mode_for_choice(choice, fill_gaps=fill_gaps) == STANDARD_MODE
+    )
+
+
+def view_for_choice(mode: SourceMode, choice: str | None) -> SearchView | None:
+    """The view to write: ``STANDARD`` when chosen with both sources, else ``None`` (COMPLETE).
+
+    A choice left behind in a control that is hidden for ``mode`` is not written.
+    """
+    return "STANDARD" if choice == "STANDARD" and mode == STANDARD_MODE else None
+
+
+def _view_text(project: Project) -> str:
+    try:
+        text = f" Search view: {search_view(project)}."
+    except ConfigError as exc:
+        return f" {exc}"
+    reason = service.locks(project)["search_view"]
+    return f"{text} {reason}" if reason else text
+
+
 @dataclass(frozen=True)
 class StepRow:
     """One stepper line: its state, what was set, and why it is read-only if it is."""
@@ -100,7 +128,7 @@ def _detail(project: Project, key: str, done: bool) -> str:
         text = f"Source mode: {project.source_mode}."
         if _has_discarded_openalex_run(project):
             text += " A discarded OpenAlex run is still on disk, so a change is still blocked."
-        return text
+        return text + _view_text(project)
     if not done:
         return "Not done yet."
     parsed = _toml(project)

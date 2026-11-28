@@ -57,6 +57,7 @@ from prismabib.gui.query_form_model import save_query as _save_query
 from prismabib.onboarding import create_project as _create_project
 from prismabib.prisma.events import CURRENT_SCHEMA_VERSION
 from prismabib.project import Criteria, Project, scaffold_criteria
+from prismabib.search_view import SearchView, sealed_views
 from prismabib.source_mode import SourceMode, SourceModeEvent, load_mode_events, set_mode
 from prismabib.sources.openalex import DailyBudgetExhaustedError
 from prismabib.user_settings import user_settings_path
@@ -157,6 +158,13 @@ def first_unfinished(progress: dict[str, bool]) -> str | None:
     return next((step for step, done in progress.items() if not done), None)
 
 
+def _search_view_lock(project: Project) -> str | None:
+    """Fixed once a search run is sealed (not merely started, unlike the Source mode)."""
+    if sealed_views(project):
+        return "The Search view is fixed because a search run is sealed."
+    return None
+
+
 def locks(project: Project) -> dict[str, str | None]:
     """For each lockable step, the reason it is read-only, or ``None`` when it can be changed."""
     decided = _nonblank(project.decisions_path)
@@ -171,6 +179,7 @@ def locks(project: Project) -> dict[str, str | None]:
         )
     return {
         "source_mode": source,
+        "search_view": _search_view_lock(project),
         "query": (
             "The query is read-only because a Run has started. "
             "A different search needs a new Project."
@@ -256,9 +265,18 @@ def require_reviewer(reviewer: str) -> str:
 
 
 def create_project(
-    slug: str, *, title: str, root: Path, source_mode: SourceMode, reviewer: str
+    slug: str,
+    *,
+    title: str,
+    root: Path,
+    source_mode: SourceMode,
+    reviewer: str,
+    search_view: SearchView | None = None,
 ) -> Project:
     """Create a Project; refuses a blank reviewer, a folder that exists, or too long a path.
+
+    ``search_view`` is ``"STANDARD"`` or ``None`` (COMPLETE); the library refuses STANDARD in a
+    Source mode other than scopus+openalex.
 
     The path limit (see :mod:`prismabib.gui.path_limit`) is checked on the deepest path the
     Project can hold, before anything is written.
@@ -268,7 +286,14 @@ def create_project(
         raise ValidationError(f"A Project named {slug!r} already exists. Choose another name.")
     if refusal := path_refusal(root, slug):
         raise ValidationError(refusal)
-    return _create_project(slug, title=title, root=root, source_mode=source_mode, reviewer=name)
+    return _create_project(
+        slug,
+        title=title,
+        root=root,
+        source_mode=source_mode,
+        reviewer=name,
+        search_view=search_view,
+    )
 
 
 # -- the single-writer lock ----------------------------------------------------------------------

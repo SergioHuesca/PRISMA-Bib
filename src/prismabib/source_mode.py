@@ -29,6 +29,7 @@ from prismabib.capture.layout import (
 from prismabib.errors import ConfigError
 from prismabib.ids import MonotonicUlidFactory
 from prismabib.log import AppendOnlyLog
+from prismabib.search_view import STANDARD_MODE, standard_mode_error, table_view
 
 if TYPE_CHECKING:
     from prismabib.project import Project
@@ -356,6 +357,7 @@ def check_transition(project: Project, from_mode: str, to_mode: str) -> None:
     """
     if from_mode == to_mode:
         return
+    _refuse_standard_leaving(project, to_mode)
     decisions = project.decisions_path
     if decisions.is_file() and decisions.read_bytes().strip():
         raise ConfigError(
@@ -379,6 +381,11 @@ def check_transition(project: Project, from_mode: str, to_mode: str) -> None:
             f"{what} {blocking[0]} blocks it (a run of any state blocks a change, and a "
             "discarded run is kept as an audit trail). To change the mode, create a new project instead."
         )
+
+
+def _refuse_standard_leaving(project: Project, to_mode: str) -> None:
+    if to_mode != STANDARD_MODE and table_view(project) == "STANDARD":
+        raise standard_mode_error(to_mode)
 
 
 def _active_registration_marker(project: Project) -> list[Path]:

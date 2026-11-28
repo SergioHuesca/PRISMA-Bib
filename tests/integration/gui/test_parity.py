@@ -180,6 +180,43 @@ def test_parity__scopus_access_answer__gui_and_cli_leave_identical_files(
     assert_parity(layer_out, normalise(tmp_path / "cli" / "demo"))
 
 
+@pytest.mark.parametrize(
+    ("view", "cli_args"),
+    [
+        ("STANDARD", ["--search-view", "STANDARD"]),
+        (None, []),
+        (None, ["--search-view", "COMPLETE"]),
+    ],
+)
+def test_parity__search_view__gui_and_cli_leave_identical_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str | None, cli_args: list[str]
+) -> None:
+    """#493: the Search view chosen in the GUI, through its mapping, equals the CLI's option."""
+    from prismabib.gui.new_project_model import view_for_choice
+
+    _inject(monkeypatch)
+    service.create_project(
+        "demo",
+        title="Demo review",
+        root=tmp_path / "layer",
+        source_mode="scopus+openalex",
+        reviewer="Ada",
+        search_view=view_for_choice("scopus+openalex", view),
+    )
+    layer_out = normalise(tmp_path / "layer" / "demo")
+    _inject(monkeypatch)
+    result = CliRunner().invoke(
+        app,
+        [
+            *["init", "demo", "--title", "Demo review", "--sources", "scopus+openalex"],
+            *cli_args,
+            *["--actor", "Ada", "--root", str(tmp_path / "cli")],
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert_parity(layer_out, normalise(tmp_path / "cli" / "demo"))
+
+
 def _screening_log(
     root: Path, monkeypatch: pytest.MonkeyPatch, *, via_layer: bool
 ) -> dict[str, str]:

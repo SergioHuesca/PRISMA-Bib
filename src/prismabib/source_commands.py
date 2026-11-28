@@ -24,6 +24,7 @@ from prismabib.credentials import (
 from prismabib.doctor_checks import environment_report, openalex_reachable
 from prismabib.errors import ConfigError
 from prismabib.project import Project
+from prismabib.search_view import search_view
 from prismabib.source_mode import (
     COMMAND_MODES,
     LEGACY_MODE,
@@ -62,6 +63,7 @@ def register_source_commands(app: typer.Typer) -> None:
             project = Project.open(slug, root=root)
             if set_to is None:
                 _echo(f"mode: {checked_mode(project)}")
+                _echo(f"Search view: {search_view(project)}")
                 events = load_mode_events(project)
                 if events:
                     last = events[-1]
@@ -149,6 +151,7 @@ def _project_report(project: Project, slug: str, _echo: Callable[[str], None]) -
             f"  record your choice: prismabib sources {slug} --set {LEGACY_MODE} "
             "--actor NAME  (or another mode)"
         )
+    _echo(f"Search view: {search_view(project)}")
     enabled = [c for c, modes in COMMAND_MODES.items() if mode in modes]
     refused = [c for c in COMMAND_MODES if c not in enabled]
     _echo(f"  enabled: {', '.join(enabled) or 'none'}")

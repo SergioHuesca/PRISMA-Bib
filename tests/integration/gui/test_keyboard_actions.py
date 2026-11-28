@@ -127,6 +127,7 @@ def test_new_project__every_action__is_native_and_labelled(tmp_path: Path) -> No
             "Reviewer name",
             "Do you have Scopus access?",
             "Also fill missing fields of Scopus records from OpenAlex",
+            "Search view",
             "Create Project",
         },
     )
@@ -298,6 +299,7 @@ def test_app__back_to_projects__is_native_and_labelled(tmp_path: Path) -> None:
             "Reviewer name",
             "Do you have Scopus access?",
             "Also fill missing fields of Scopus records from OpenAlex",
+            "Search view",
             "Create Project",
         },
     )

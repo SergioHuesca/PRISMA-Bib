@@ -43,6 +43,14 @@ def build_new_project(root: Path, on_created: Callable[[Project], None] | None =
     fill = pn.widgets.CheckBoxGroup(
         stylesheets=[palette.FIELD_CSS], name=fill_label, options=[fill_label], value=[fill_label]
     )
+    # Asked only when the answer gives scopus+openalex, the one mode STANDARD can use.
+    search_view = pn.widgets.RadioButtonGroup(
+        stylesheets=[palette.FIELD_CSS],
+        name="Search view",
+        options=list(npm.VIEW_CHOICES),
+        value="COMPLETE",
+        visible=False,
+    )
     create = pn.widgets.Button(name="Create Project", button_type="primary")
     message = pn.pane.Markdown("")
 
@@ -53,6 +61,9 @@ def build_new_project(root: Path, on_created: Callable[[Project], None] | None =
             return
         refusal = npm.folder_refusal(text, root)
         folder.object = f"**{refusal}**" if refusal else f"Folder name: `{npm.derive_slug(text)}`"
+
+    def show_view(*_: object) -> None:
+        search_view.visible = npm.view_offered(access.value, fill_gaps=bool(fill.value))
 
     def submit(_: object) -> None:
         try:
@@ -65,6 +76,7 @@ def build_new_project(root: Path, on_created: Callable[[Project], None] | None =
                 root=root,
                 source_mode=mode,
                 reviewer=reviewer.value or "",
+                search_view=npm.view_for_choice(mode, search_view.value),
             )
         except Exception as exc:  # noqa: BLE001 - every failure is shown as a sentence
             msg = service.translate(exc)
@@ -78,6 +90,9 @@ def build_new_project(root: Path, on_created: Callable[[Project], None] | None =
             on_created(project)
 
     name.param.watch(show_folder, ["value", "value_input"])
+    access.param.watch(show_view, "value")
+    fill.param.watch(show_view, "value")
+    show_view()  # the group may start with an answer already selected
     create.on_click(submit)
     return pn.Column(
         pn.pane.Markdown("## New Project"),
@@ -86,6 +101,7 @@ def build_new_project(root: Path, on_created: Callable[[Project], None] | None =
         reviewer,
         access,
         fill,
+        search_view,
         create,
         message,
         sizing_mode="stretch_width",

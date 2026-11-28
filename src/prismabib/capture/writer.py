@@ -121,11 +121,12 @@ from prismabib.capture.layout import (
 )
 from prismabib.capture.manifest import RunManifest
 from prismabib.capture.progress import CaptureProgress
-from prismabib.config import Settings, require_scopus_key
-from prismabib.errors import CaptureCancelledError, ValidationError
+from prismabib.config import Settings, require_openalex_key, require_scopus_key
+from prismabib.errors import CaptureCancelledError, ConfigError, ValidationError
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
-from prismabib.source_mode import require_capability
+from prismabib.search_view import STANDARD_MODE, search_view, standard_mode_error
+from prismabib.source_mode import checked_mode, require_capability
 from prismabib.sources.cache import HttpCache
 from prismabib.sources.scopus import (
     JsonDict,
@@ -353,6 +354,28 @@ def _entry_count(page: JsonDict) -> int | None:
     return len(entries) if isinstance(entries, list) else None
 
 
+def _require_search_view_ready(project: Project, settings: Settings) -> None:
+    """Refuse an invalid Search view, and a STANDARD search that cannot run, before any request.
+
+    A STANDARD search needs the source mode scopus+openalex and both keys. Until the STANDARD
+    capture exists (#496) a project that passes those checks is told so, and nothing is sent.
+    A COMPLETE project passes through unchanged.
+
+    Raises:
+        ConfigError: On an invalid or sealed-conflicting view, or any STANDARD refusal.
+    """
+    if search_view(project) != "STANDARD":
+        return
+    mode = checked_mode(project)
+    if mode != STANDARD_MODE:
+        raise standard_mode_error(mode)
+    require_openalex_key(settings)
+    require_scopus_key(settings)
+    raise ConfigError(
+        "A STANDARD search is not available yet in this version. Nothing was requested."
+    )
+
+
 def capture_search(
     project: Project,
     *,
@@ -417,6 +440,7 @@ def capture_search(
     require_capability(project, "scopus_search")
     notify = on_progress or (lambda _p: None)
     settings = settings or Settings()
+    _require_search_view_ready(project, settings)  # a STANDARD search never reaches the requests
     require_scopus_key(settings)  # before any run directory exists or request is made
     resolved_query = query if query is not None else build_query_for_project(project)
     view = "COMPLETE"
