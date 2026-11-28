@@ -704,6 +704,7 @@ def test_capability_table__every_capture_function__declares_a_capability() -> No
         "capture_abstracts",
         "capture_openalex",
         "capture_openalex_search",
+        "capture_rdf_cascade",
         "capture_scopus_cascade",
         "capture_search",
         "capture_standard_search",

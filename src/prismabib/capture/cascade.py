@@ -16,6 +16,13 @@ run that lacks it. ``budget_requests`` caps the HTTP responses received (checked
 each request, so a retry can overshoot by a few); a weekly-quota 429 stops the run. Both
 seal with ``stop_reason`` ``budget`` or ``quota``; unattempted identifiers have no outcome.
 
+**The RDF run** (:func:`capture_rdf_cascade`, a STANDARD project, #490). One Abstract
+Retrieval ``META`` request per record, answered as RDF/XML, needs no opt-in and no cap; the
+run's ``trigger`` is ``search_view``. Each 200 body is stored byte for byte as
+``response-NNNN.rdf`` (``encoding`` ``raw``, ``sha256`` of the file); a 401, 403 or 404 body
+is stored as in the other kind. A refused or malformed answer aborts the call and leaves the
+run unsealed (refusals and resume are later tickets).
+
 **Not here (later PRs).** Resuming an unsealed run and the "already held" reuse rule: an
 interrupted run leaves ``progress.json`` and is simply abandoned.
 
@@ -49,6 +56,7 @@ from prismabib.capture.manifest import (
     CascadeIdentifierOutcome,
     CascadeRequest,
     CascadeRunManifest,
+    opt_in_accepted,
 )
 from prismabib.capture.openalex import ApiKeyInBodyError, _encode_line
 from prismabib.capture.writer import payload_sha256
@@ -58,21 +66,27 @@ from prismabib.project import Project
 from prismabib.source_mode import require_capability
 from prismabib.sources.openalex import normalise_doi
 from prismabib.sources.ratelimit import RateLimiter
-from prismabib.sources.scopus import _EID_RE, ScopusClient, _as_list
+from prismabib.sources.scopus import _EID_RE, RDF_MEDIA_TYPE, ScopusClient, _as_list
+from prismabib.sources.scopus_rdf import FIELDS, RdfMalformedError, parse_rdf
 
 logger = structlog.get_logger(__name__)
 
 PROGRESS_FILENAME: Final = "progress.json"
 ENDPOINT: Final = "https://api.elsevier.com/content"
 _STORED_STATUSES: Final = frozenset({200, 401, 403, 404})
-_Outcome = Literal["value", "absent", "not_found", "refused"]
+_JSON_MEDIA_TYPE: Final = "application/json"
+_Outcome = Literal["value", "absent", "not_found", "refused", "malformed"]
+_Trigger = Literal["opt_in", "search_view"]
 
 
 class _Progress(BaseModel):
     """The ``progress.json`` sidecar; deleted on seal, never hashed."""
 
     fallback_opt_in: bool
-    budget_requests: int
+    budget_requests: int = 0
+    trigger: _Trigger = "opt_in"
+    media_type: str = _JSON_MEDIA_TYPE
+    cap: int | None = None
     started_at: datetime
     requests: list[CascadeRequest] = []
     #: Every HTTP response received, stored or not (the budget counts these).
@@ -101,11 +115,44 @@ def _count(affiliation: Any) -> int:
 
 
 def _outcome(
-    identifier: str, status: int, outcome: _Outcome, n: int = 0
+    identifier: str, status: int, outcome: _Outcome, n: int = 0, absent: list[str] | None = None
 ) -> CascadeIdentifierOutcome:
     return CascadeIdentifierOutcome(
-        identifier=identifier, outcome=outcome, http_status=status, affiliations=n
+        identifier=identifier,
+        outcome=outcome,
+        http_status=status,
+        affiliations=n,
+        absent_fields=absent or [],
     )
+
+
+def rdf_outcomes(identifier: str, status: int, body: bytes) -> list[CascadeIdentifierOutcome]:
+    """The outcome of one stored RDF response for the bare Scopus id ``identifier``.
+
+    ``absent`` only when all four fields are empty, else ``value`` with the empty ones listed
+    (#490 Decision 21); a body that cannot be read is ``malformed`` (Decision 25).
+    """
+    if status in (401, 403):
+        return [_outcome(identifier, status, "refused")]
+    if status == 404:
+        return [_outcome(identifier, status, "not_found")]
+    try:
+        record = parse_rdf(body, f"2-s2.0-{identifier}")
+    except RdfMalformedError:
+        return [_outcome(identifier, status, "malformed")]
+    absent = list(record.absent_fields)
+    outcome: _Outcome = "absent" if len(absent) == len(FIELDS) else "value"
+    return [_outcome(identifier, status, outcome, len(record.affiliations), absent)]
+
+
+def _stored_form(
+    media_type: str, status: int, body: bytes
+) -> tuple[str, bytes, Literal["verbatim", "compact", "raw"], str | None]:
+    """File suffix, stored bytes, encoding and raw digest of one response (#490 Decision 20)."""
+    if media_type == RDF_MEDIA_TYPE and status == 200:
+        return ".rdf", body, "raw", None
+    line, encoding, raw_sha256 = _encode_line(body)
+    return ".jsonl", line, encoding, raw_sha256
 
 
 def _outcomes(
@@ -177,22 +224,25 @@ class _Recorder:
         response.read()
         body = response.content
         index = len(progress.requests)
-        name = f"response-{index:04d}.jsonl"
+        suffix, stored, encoding, raw_sha256 = _stored_form(progress.media_type, status, body)
+        name = f"response-{index:04d}{suffix}"
         if any(secret in body for secret in self._secrets):
             raise ApiKeyInBodyError(
                 f"The response for {name} contains the Scopus key or token; it was not "
                 "written and the run stays unsealed (ADR 0041 Decision 6)."
             )
-        outcomes = _outcomes(self.view, self.identifiers, status, body, name)
-        line, encoding, raw_sha256 = _encode_line(body)
+        if progress.media_type == RDF_MEDIA_TYPE:
+            outcomes = rdf_outcomes(self.identifiers[0], status, body)
+        else:
+            outcomes = _outcomes(self.view, self.identifiers, status, body, name)
         guard_writable(self._run_dir)
-        atomic_write_bytes(self._run_dir / name, line)
+        atomic_write_bytes(self._run_dir / name, stored)
         remaining = response.headers.get("X-RateLimit-Remaining", "")
         progress.requests.append(
             CascadeRequest(
                 index=index,
                 file=name,
-                sha256=sha256(line).hexdigest(),
+                sha256=sha256(stored).hexdigest(),
                 encoding=encoding,
                 raw_sha256=raw_sha256,
                 view=self.view,
@@ -214,7 +264,7 @@ def _seal(
     Raises:
         ValidationError: If ``fallback_opt_in`` is false (ADR 0041 Decision 6).
     """
-    if not progress.fallback_opt_in:
+    if not opt_in_accepted(progress.fallback_opt_in, progress.trigger):
         raise ValidationError(
             f"Refusing to seal {run_dir.name}: a cascade run needs fallback_opt_in "
             "(ADR 0041 Decision 6)."
@@ -228,6 +278,9 @@ def _seal(
         client_version=_CLIENT_VERSION,
         criteria_version=criteria_version,
         fallback_opt_in=progress.fallback_opt_in,
+        trigger=progress.trigger,
+        response_media_type=progress.media_type,
+        request_cap=progress.cap,
         api_key_used=api_key_used,
         budget_requests=progress.budget_requests,
         requests_made=progress.responses_seen,
@@ -242,6 +295,111 @@ def _seal(
     )
     (run_dir / PROGRESS_FILENAME).unlink(missing_ok=True)
     return manifest
+
+
+def _key_forms(settings: Settings) -> tuple[list[str], list[bytes]]:
+    """The key and token, and every form of them (raw, percent-encoded, JSON-escaped) as bytes."""
+    tokens = [require_scopus_key(settings), settings.scopus_insttoken]
+    values = [t.get_secret_value() for t in tokens if t is not None]
+    forms = {f for v in values for f in (v, quote_plus(v, safe=""), json.dumps(v)[1:-1])}
+    return values, [s.encode("utf-8") for s in forms if s]
+
+
+def _open_run(project: Project, progress: _Progress) -> Path:
+    """Create a new run directory under ``raw/scopus-cascade/`` with its sidecar."""
+    run_dir = project.raw_dir / SCOPUS_CASCADE_DIRNAME / new_run_id()
+    run_dir.mkdir(parents=True)
+    _save(run_dir, progress)
+    logger.info("scopus_cascade.capture.run_started", run_id=run_dir.name)
+    return run_dir
+
+
+def _seal_and_log(
+    project: Project, run_dir: Path, progress: _Progress, *, api_key_used: bool
+) -> CascadeRunManifest:
+    manifest = _seal(
+        run_dir, progress, api_key_used=api_key_used, criteria_version=project.criteria.version
+    )
+    logger.info(
+        "scopus_cascade.capture.run_sealed",
+        run_id=run_dir.name,
+        responses=len(manifest.requests),
+        stop_reason=manifest.stop_reason,
+    )
+    return manifest
+
+
+def _abort_if_malformed(progress: _Progress, eid: str) -> None:
+    """Stop the call when the answer just stored could not be read (refusals: a later ticket)."""
+    if progress.requests[-1].outcomes[0].outcome == "malformed":
+        raise ValidationError(
+            f"Scopus answered {eid} with a response that is not a valid RDF record. It is kept "
+            "in the run, which stays unsealed."
+        )
+
+
+def capture_rdf_cascade(
+    project: Project,
+    *,
+    scopus_ids: Iterable[str],
+    settings: Settings | None = None,
+    transport: httpx.BaseTransport | None = None,
+    rate_limiter: RateLimiter | None = None,
+) -> CascadeRunManifest | None:
+    """Ask Abstract Retrieval for RDF, once per record, and seal the run (#490 Decision 19).
+
+    No opt-in and no request cap: the run's trigger is the project's Search view. A 401 or 403
+    raises ``AuthError`` or ``EntitlementError`` and a malformed answer raises
+    ``ValidationError``; both leave the run unsealed with the response stored. A weekly-quota
+    response seals the run with the work done.
+
+    Args:
+        project: A STANDARD project; everything is written under ``project.raw_dir``.
+        scopus_ids: Bare Scopus ids (``scopus:`` and ``2-s2.0-`` prefixes are stripped).
+        settings: Environment settings (the API key); defaults to ``Settings()``.
+        transport: An ``httpx`` transport, for tests.
+        rate_limiter: An injectable limiter, for tests.
+
+    Returns:
+        The sealed run's manifest, or ``None`` when there is nothing to ask for.
+
+    Raises:
+        ValidationError: On an id that is not digits (no request, no directory), or a
+            malformed answer.
+        ApiKeyInBodyError: If a response body contains the key or token.
+    """
+    require_capability(project, "scopus_cascade")
+    ids = list(dict.fromkeys(i.removeprefix("scopus:").removeprefix("2-s2.0-") for i in scopus_ids))
+    if bad := next((i for i in ids if not _EID_RE.fullmatch(f"2-s2.0-{i}")), None):
+        raise ValidationError(f"Scopus id {bad!r} is not numeric (expected digits).")
+    if not ids:
+        logger.info("scopus_cascade.capture.nothing_to_request")
+        return None
+    resolved = settings if settings is not None else Settings()
+    values, secrets = _key_forms(resolved)
+    progress = _Progress(
+        fallback_opt_in=False,
+        trigger="search_view",
+        media_type=RDF_MEDIA_TYPE,
+        started_at=datetime.now(UTC),
+    )
+    run_dir = _open_run(project, progress)
+    recorder = _Recorder(run_dir, progress, secrets=secrets)
+    recorder.view = "META"
+    http = httpx.Client(transport=transport, timeout=30.0, event_hooks={"response": [recorder]})
+    try:
+        with ScopusClient(resolved, http_client=http, rate_limiter=rate_limiter) as client:
+            for ident in ids:
+                recorder.identifiers = [ident]
+                try:
+                    client.abstract_meta_rdf(f"2-s2.0-{ident}")
+                except QuotaExceededError:
+                    progress.stop_reason = "quota"
+                    break
+                _abort_if_malformed(progress, f"2-s2.0-{ident}")
+    finally:
+        http.close()
+    return _seal_and_log(project, run_dir, progress, api_key_used=bool(values))
 
 
 def capture_scopus_cascade(
@@ -298,20 +456,13 @@ def capture_scopus_cascade(
         return None
 
     resolved = settings if settings is not None else Settings()
-    tokens = [require_scopus_key(resolved), resolved.scopus_insttoken]
-    values = [t.get_secret_value() for t in tokens if t is not None]
-    forms = {f for v in values for f in (v, quote_plus(v, safe=""), json.dumps(v)[1:-1])}
-    secrets = [s.encode("utf-8") for s in forms if s]
-
-    run_dir = project.raw_dir / SCOPUS_CASCADE_DIRNAME / new_run_id()
-    run_dir.mkdir(parents=True)
+    values, secrets = _key_forms(resolved)
     progress = _Progress(
         fallback_opt_in=fallback_opt_in,
         budget_requests=budget_requests,
         started_at=datetime.now(UTC),
     )
-    _save(run_dir, progress)
-    logger.info("scopus_cascade.capture.run_started", run_id=run_dir.name)
+    run_dir = _open_run(project, progress)
 
     recorder = _Recorder(run_dir, progress, secrets=secrets)
     size = ScopusClient.PAGE_SIZE
@@ -337,16 +488,7 @@ def capture_scopus_cascade(
     finally:
         http.close()
 
-    manifest = _seal(
-        run_dir, progress, api_key_used=bool(values), criteria_version=project.criteria.version
-    )
-    logger.info(
-        "scopus_cascade.capture.run_sealed",
-        run_id=run_dir.name,
-        responses=len(manifest.requests),
-        stop_reason=manifest.stop_reason,
-    )
-    return manifest
+    return _seal_and_log(project, run_dir, progress, api_key_used=bool(values))
 
 
 __all__ = ["PROGRESS_FILENAME", "capture_scopus_cascade"]

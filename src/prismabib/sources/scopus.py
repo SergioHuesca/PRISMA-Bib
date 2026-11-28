@@ -355,6 +355,8 @@ class RecordNotFoundError(SourceError):
 
 
 _EID_RE = re.compile(r"2-s2\.0-\d+")
+_JSON = "application/json"
+RDF_MEDIA_TYPE = "application/rdf+xml"
 _E = TypeVar("_E", bound=SourceError)
 
 
@@ -925,6 +927,37 @@ class ScopusClient:
         }
         return _result(_affiliations(body.get("affiliation")), first, ids)
 
+    def abstract_meta_rdf(self, eid: str) -> bytes | None:
+        """Abstract Retrieval ``view=META`` for one record, as RDF/XML (#490 Decision 19).
+
+        One request, by EID, never cached. The body is returned as received; it is parsed by
+        :func:`prismabib.sources.scopus_rdf.parse_rdf`.
+
+        Args:
+            eid: ``2-s2.0-<digits>``.
+
+        Returns:
+            The response body, or ``None`` for HTTP 404 (Scopus has no such record).
+
+        Raises:
+            ValidationError: If ``eid`` is not an EID (no request is made).
+            AuthError: On 401.
+            EntitlementError: On 403.
+        """
+        if not _EID_RE.fullmatch(eid):
+            raise ValidationError(
+                f"abstract_meta_rdf needs an EID like '2-s2.0-<digits>', got {eid!r}."
+            )
+        url = self.ABSTRACT_ENDPOINT_TEMPLATE.format(scopus_id=eid)
+        self.network_requests += 1
+        try:
+            response = self._request_with_retry(
+                url, {"view": "META"}, view="META", accept=RDF_MEDIA_TYPE
+            )
+        except RecordNotFoundError:
+            return None
+        return response.content
+
     def _get(
         self,
         url: str,
@@ -980,7 +1013,7 @@ class ScopusClient:
         return page
 
     def _request_with_retry(
-        self, url: str, params: dict[str, str], *, view: str | None
+        self, url: str, params: dict[str, str], *, view: str | None, accept: str = _JSON
     ) -> httpx.Response:
         """Perform one logical request, retrying transient failures with backoff.
 
@@ -997,13 +1030,15 @@ class ScopusClient:
             retry=retry_if_exception_type((RateLimitError, UpstreamError)),
             reraise=True,
         )
-        response: httpx.Response = retryer(self._do_request, url, params, view)
+        response: httpx.Response = retryer(self._do_request, url, params, view, accept)
         return response
 
-    def _do_request(self, url: str, params: dict[str, str], view: str | None) -> httpx.Response:
+    def _do_request(
+        self, url: str, params: dict[str, str], view: str | None, accept: str = _JSON
+    ) -> httpx.Response:
         """Perform exactly one HTTP GET, honouring the rate limiter and raising on error status."""
         self._rate_limiter.acquire()
-        response = self._http.get(url, params=params, headers=self._headers())
+        response = self._http.get(url, params=params, headers=self._headers(accept))
         self._rate_limiter.observe_headers(response.headers)
         self._raise_for_status(response, view=view)
         return response
@@ -1115,11 +1150,11 @@ class ScopusClient:
         logger.warning("scopus.request.unexpected_status", endpoint=endpoint, status=status)
         raise UpstreamError(f"Scopus returned an unexpected HTTP {status} for {endpoint}.")
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, accept: str = _JSON) -> dict[str, str]:
         """Build the Elsevier authentication headers for every request."""
         headers = {
             "X-ELS-APIKey": require_scopus_key(self._settings).get_secret_value(),
-            "Accept": "application/json",
+            "Accept": accept,
         }
         if self._settings.scopus_insttoken is not None:
             headers["X-ELS-Insttoken"] = self._settings.scopus_insttoken.get_secret_value()
