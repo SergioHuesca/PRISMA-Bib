@@ -1,7 +1,8 @@
-"""#496: read a STANDARD search by offset, one pass per part, and seal it only when it is complete.
+"""#496, #497: read a STANDARD search by offset, repeat passes per part, seal it only when complete.
 
 A STANDARD key cannot use a cursor, so the query is split by publication year
-(:mod:`prismabib.capture.paging`) and each part is read from offset 0 (spec #490, Decisions 6, 7,
+(:mod:`prismabib.capture.paging`) and each part is read from offset 0, in up to 5 passes in
+alternating sort orders until its distinct EIDs equal its total (spec #490, Decisions 6, 7, 8,
 12, 13). The run is sealed only when every part holds as many distinct EIDs as its own total and
 the union over all parts equals the unsplit query's total, which is the manifest's
 ``total_results``. Anything less stays unsealed, and no store, count or screening reads it.
@@ -40,7 +41,13 @@ from prismabib.capture.layout import (
 )
 from prismabib.capture.manifest import RunManifest
 from prismabib.capture.openalex import ApiKeyInBodyError
-from prismabib.capture.paging import SplitPlan, page_entries, read_pass, split_by_year
+from prismabib.capture.paging import (
+    PassResult,
+    SplitPlan,
+    page_entries,
+    read_part,
+    split_by_year,
+)
 from prismabib.capture.progress import CaptureProgress
 from prismabib.capture.search_plan import MEASURED_SIZE
 from prismabib.capture.writer import (
@@ -98,6 +105,19 @@ class _BodyTap:
         self.body = response.content
 
 
+def _pass_record(index: int, result: PassResult) -> dict[str, Any]:
+    """One pass as the paging record lists it; ``distinct`` is the part's union so far."""
+    return {
+        "part": index,
+        "pass": result.number,
+        "sort": result.sort,
+        "entries_read": result.entries_read,
+        "new": result.new,
+        "repeated": result.repeated,
+        "distinct": result.distinct,
+    }
+
+
 class _Reader:
     """One STANDARD run: its directory, its state sidecar, and what each part has yielded."""
 
@@ -141,23 +161,13 @@ class _Reader:
         for index, part in enumerate(self.plan.parts):
             if part.total == 0:
                 continue  # a part with no records is complete and is not read
-            seen = self.seen[index]
-            read = read_pass(
+            results = read_part(
                 self.client.search_page,
                 part,
-                None,
-                seen,
-                on_page=functools.partial(self._keep, index, 1),
+                self.seen[index],
+                on_page=functools.partial(self._keep, index),
             )
-            self.passes.append(
-                {
-                    "part": index,
-                    "pass": 1,
-                    "sort": None,
-                    "entries_read": read,
-                    "distinct": len(seen),
-                }
-            )
+            self.passes += [_pass_record(index, result) for result in results]
 
     def _keep(self, index: int, pass_number: int, offset: int, page: JsonDict) -> None:
         guard_writable(self.run_dir)
@@ -210,7 +220,7 @@ class _Reader:
             )
 
     def paging_record(self) -> dict[str, Any]:
-        repeated = sum(p["entries_read"] - p["distinct"] for p in self.passes)
+        repeated = sum(p["repeated"] for p in self.passes)
         body: dict[str, Any] = {
             "version": PAGING_RECORD_VERSION,
             "query": self.state.query,
@@ -287,7 +297,7 @@ def capture_standard_search(
     settings: Settings | None = None,
     rate_limiter: RateLimiter | None = None,
 ) -> RunManifest:
-    """Run one STANDARD search: count and split, store the split, read each part once, seal.
+    """Run one STANDARD search: count and split, store the split, read each part (up to 5 passes), seal.
 
     Args:
         project: The project; its Search view must be STANDARD.

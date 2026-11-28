@@ -38,6 +38,8 @@ class FakeScopus:
     per_year: Mapping[int, int]
     drop: Collection[str] = ()
     status: int | None = None
+    lose: Mapping[str | None, Collection[str]] = field(default_factory=dict)  # per sort order
+    repeat: Mapping[str | None, Collection[str]] = field(default_factory=dict)  # served twice
     leak: str | None = None
     before_first_page: Callable[[], None] | None = None
     requests: list[Request] = field(default_factory=list)
@@ -71,7 +73,9 @@ class FakeScopus:
         if self.status is not None:
             return httpx.Response(self.status, json=_DENIED)
         found = self.eids(p["query"])
-        served = [e for e in found if e not in self.drop]
+        sort = p.get("sort")
+        gone, twice = {*self.drop, *self.lose.get(sort, ())}, self.repeat.get(sort, ())
+        served = [x for e in found if e not in gone for x in [e] * (2 if e in twice else 1)]
         window = served[start : start + int(p["count"])] if start is not None else []
         entries: list[dict[str, str]] = [{"eid": e, "dc:title": f"Title {e}"} for e in window]
         if self.leak is not None and entries:

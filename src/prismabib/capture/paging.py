@@ -10,6 +10,7 @@ at most 1,000 records, which is one part with no clause (it needs no split).
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -191,3 +192,48 @@ def read_pass(
             break
         offset += PAGE_SIZE
     return read
+
+
+#: Most passes one part gets in one call; fixed, not configurable (spec #490, Decision 8).
+MAX_PASSES = 5
+#: The sort of each pass in turn: the default order, then the load-date order, alternating.
+PASS_SORTS: tuple[str | None, ...] = (None, "+orig-load-date")
+
+
+@dataclass(frozen=True, slots=True)
+class PassResult:
+    """One pass over a part: its number (from 1), sort, entries read, new EIDs, distinct so far."""
+
+    number: int
+    sort: str | None
+    entries_read: int
+    new: int
+    distinct: int
+
+    @property
+    def repeated(self) -> int:
+        """Entries of this pass whose EID was already held (repeated entries, never duplicates)."""
+        return self.entries_read - self.new
+
+
+def read_part(
+    fetch: Fetch,
+    part: Part,
+    seen: set[str],
+    *,
+    on_page: Callable[[int, int, dict[str, Any]], None] | None = None,
+) -> list[PassResult]:
+    """Read ``part`` in up to :data:`MAX_PASSES` passes until ``seen`` holds its total.
+
+    ``seen`` is the union over the passes (it may start non-empty). ``on_page`` is called with
+    the pass number, the page's offset and the page. A part that is already complete is not read.
+    """
+    results: list[PassResult] = []
+    for number in range(1, MAX_PASSES + 1):
+        if len(seen) >= part.total:
+            break
+        sort, before = PASS_SORTS[(number - 1) % len(PASS_SORTS)], len(seen)
+        hook = None if on_page is None else functools.partial(on_page, number)
+        read = read_pass(fetch, part, sort, seen, on_page=hook)
+        results.append(PassResult(number, sort, read, len(seen) - before, len(seen)))
+    return results
