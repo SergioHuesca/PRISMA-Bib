@@ -908,7 +908,8 @@ def test_capture_openalex__every_existing_call_site__passes_caller() -> None:
             assert isinstance(value, ast.Constant) and value.value in sm.CALLER_CAPABILITY
             seen.setdefault(site, []).append(value.value)
     assert set(seen["src/prismabib/capture/cascade_commands.py"]) == expected["cascade_commands.py"]
-    assert seen["src/prismabib/capture/cascade_commands.py"].count("cascade") == 2
+    # two in the COMPLETE cascade, two in the STANDARD one (titles, then DOIs)
+    assert seen["src/prismabib/capture/cascade_commands.py"].count("cascade") == 4
 
 
 # -- 16: the cascade in mode openalex -------------------------------------------------------------
