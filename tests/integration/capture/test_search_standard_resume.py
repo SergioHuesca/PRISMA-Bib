@@ -59,7 +59,7 @@ def _run(project: Project, cancel: threading.Event | None = None) -> RunManifest
     return capture_standard_search(
         project,
         query=_QUERY,
-        settings=Settings(scopus_api_key="k", openalex_api_key="o"),
+        settings=Settings(scopus_api_key="test-scopus-key", openalex_api_key="test-openalex-key"),
         rate_limiter=RateLimiter(rate=10_000.0),
         cancel=cancel,
     )

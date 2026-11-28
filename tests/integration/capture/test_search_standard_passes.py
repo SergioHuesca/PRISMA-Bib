@@ -51,7 +51,7 @@ def _run(project: Project) -> RunManifest:
     return capture_standard_search(
         project,
         query='TITLE-ABS-KEY("carbon")',
-        settings=Settings(scopus_api_key="k", openalex_api_key="o"),
+        settings=Settings(scopus_api_key="test-scopus-key", openalex_api_key="test-openalex-key"),
         rate_limiter=RateLimiter(rate=10_000.0),
     )
 
