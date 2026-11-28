@@ -7,14 +7,17 @@ text inside a container, a DOCTYPE) raises :class:`UnsanitisedFieldError`
 before any byte is returned, and :func:`write_rdf_fixture` writes only a
 fully validated result.
 
-Replaced: titles, venue, publisher, keywords, labels, author names, every
-identifier (record, author, affiliation, PII, PubMed, DOI, ISSN, ISBN) and
-every URL that embeds one, plus volume/issue/page fields. Passed through,
-after a strict shape check: ASJC codes and abbreviations, source/document
-type codes, years, the cover date, citation count and the open-access flags.
+Replaced: titles, venue, publisher, keywords, labels and affiliation names (by
+numbered placeholders that keep no word shape), author names, every identifier
+(record, author, affiliation, PII, PubMed, DOI, ISSN, ISBN) and every URL that
+embeds one, volume/issue/page fields, the citation count (always 1), reference
+years (always 2000) and the day of the cover date (always 06-15). Passed through,
+after a strict shape check: ASJC codes and abbreviations, source/document type
+codes, the cover and copyright year and the open-access flags.
 
-Ids are mapped inside the call, in first-seen order, so the output depends
-on nothing but the input and the seed. :func:`assert_nothing_survives` is the
+Ids and placeholder numbers are assigned inside the call, in first-seen order, so the
+output depends on nothing but the input; no text-derived
+randomness is used. :func:`assert_nothing_survives` is the
 independent check that no original value or id leaked.
 """
 
@@ -26,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from prismabib.capture.layout import atomic_write_bytes
-from tests.fixtures.sanitise import UnsanitisedFieldError, _rng_for_identity, _transliterate
+from tests.fixtures.sanitise import UnsanitisedFieldError
 
 _NS = {
     "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
@@ -67,8 +70,8 @@ _BASES = {
 class _Ids:
     """Per-call real-to-synthetic id mapping, numbered in first-seen order."""
 
-    def __init__(self, seed: int) -> None:
-        self.seed = seed
+    def __init__(self) -> None:
+        self.affiliation = False
         self.author = 0
         self._maps: dict[str, dict[str, int]] = {}
 
@@ -90,12 +93,18 @@ def _shape(value: str, pattern: str, what: str) -> re.Match[str]:
     return match
 
 
-def _prose(ids: _Ids, text: str) -> str:
-    scrambled = _transliterate(text, _rng_for_identity(f"{ids.seed}:{text}"))
-    # _transliterate copies caseless letters (CJK etc.) through; those are prose too.
-    return "".join(
-        "x" if c.isalpha() and not (c.isupper() or c.islower()) else c for c in scrambled
-    )
+def _prose(label: str) -> Callable[[_Ids, str], str]:
+    """A numbered placeholder; the number is the text's first-seen order, never its content."""
+
+    def placeholder(ids: _Ids, text: str) -> str:
+        return f"{label} {ids.index(label, text)}"
+
+    return placeholder
+
+
+def _name_label(ids: _Ids, text: str) -> str:
+    """Affiliation names and subject labels share ``skos:prefLabel``; tell them apart."""
+    return _prose("Affiliation" if ids.affiliation else "Label")(ids, text)
 
 
 def _id_space(space: str, pattern: str = r"[^\s?#]+") -> Callable[[_Ids, str], str]:
@@ -117,6 +126,11 @@ def _eid_url(ids: _Ids, text: str) -> str:
     return _EID_URL + _eid(
         ids, _shape(text, re.escape(_EID_URL) + r"(2-s2\.0-\d+)", "identifier").group(1)
     )
+
+
+def _cover_date(ids: _Ids, text: str) -> str:
+    """Keep the year only; the day is invented, so the exact date cannot identify a record."""
+    return _shape(text, r"(\d{4})-\d\d-\d\d", "cover date").group(1) + "-06-15"
 
 
 def _fixed(value: str) -> Callable[[_Ids, str], str]:
@@ -142,12 +156,12 @@ _LEAVES: dict[str, Callable[[_Ids, str], str]] = {
     "prism:isbn": _counter("97800000", "isbn", 5),
     "api:surname": lambda ids, text: f"Surname{ids.author}",
     "api:givenName": lambda ids, text: f"Given{ids.author}",
-    "dc:title": _prose,
-    "dc:publisher": _prose,
-    "prism:publicationName": _prose,
-    "prism:keyword": _prose,
-    "skos:prefLabel": _prose,
-    "skos:altLabel": _prose,
+    "dc:title": _prose("Title"),
+    "dc:publisher": _prose("Publisher"),
+    "prism:publicationName": _prose("Venue"),
+    "prism:keyword": _prose("Keyword"),
+    "skos:prefLabel": _name_label,
+    "skos:altLabel": _prose("Alias"),
     "prism:volume": _fixed("1"),
     "prism:issueIdentifier": _fixed("1"),
     "prism:startingPage": _fixed("1"),
@@ -163,10 +177,10 @@ _LEAVES: dict[str, Callable[[_Ids, str], str]] = {
     "api:subtypeDescription": _keep(
         r"Article|Conference Paper|Book Chapter|Conference Review|Note|Short Survey|Review|Erratum|Editorial"
     ),
-    "api:citedbyCount": _keep(r"\d{1,7}"),
+    "api:citedbyCount": _fixed("1"),
     "prism:copyrightYear": _keep(r"\d{4}"),
-    "prism:publicationYear": _keep(r"\d{4}"),
-    "prism:coverDate": _keep(r"\d{4}-\d\d-\d\d"),
+    "prism:publicationYear": _fixed("2000"),
+    "prism:coverDate": _cover_date,
     "api:openaccess": _keep(r"[0-2]"),
     "api:openaccessFlag": _keep(r"true|false"),
 }
@@ -241,6 +255,8 @@ def _walk(el: ET.Element, ids: _Ids) -> None:
         el.set(name, _url(ids, tag, value))
     if tag in _LEAVES:
         el.text = _LEAVES[tag](ids, el.text or "")
+    if tag == "rdf:Description":
+        ids.affiliation = el.find(_q("api:afid")) is not None
     if tag == "api:Author":
         authid = el.find(_q("api:authid"))
         if authid is None:
@@ -257,7 +273,9 @@ def _tag_name(tag: str) -> str:
     return tag
 
 
-def sanitise_rdf(raw: bytes, *, seed: int = 0) -> bytes:
+def sanitise_rdf(
+    raw: bytes,
+) -> bytes:
     """Return the sanitised RDF/XML, or raise without returning anything.
 
     Raises:
@@ -274,15 +292,15 @@ def sanitise_rdf(raw: bytes, *, seed: int = 0) -> bytes:
         raise UnsanitisedFieldError(f"RDF is not well-formed: {exc}") from exc
     if _tag_name(root.tag) != "rdf:RDF":
         raise UnsanitisedFieldError("RDF root is not rdf:RDF")
-    _walk(root, _Ids(seed))
+    _walk(root, _Ids())
     return ET.tostring(root, encoding="utf-8") + b"\n"
 
 
 _PASSED = frozenset(
     {
         "api:code", "api:abbrev", "prism:contentType", "prism:aggregationType", "api:srctype",
-        "api:subtype", "api:subtypeDescription", "api:citedbyCount", "prism:copyrightYear",
-        "prism:publicationYear", "prism:coverDate", "api:openaccess", "api:openaccessFlag",
+        "api:subtype", "api:subtypeDescription", "prism:copyrightYear",
+        "api:openaccess", "api:openaccessFlag",
     }
 )  # fmt: skip
 
@@ -327,9 +345,12 @@ def assert_nothing_survives(original: bytes, sanitised: bytes) -> None:
         raise AssertionError(f"{len(leaked)} original value(s) survive in the sanitised RDF")
 
 
-def write_rdf_fixture(source: Path, destination: Path, *, seed: int = 0) -> None:
+def write_rdf_fixture(
+    source: Path,
+    destination: Path,
+) -> None:
     """Sanitise ``source`` into ``destination``; write only after every check passed."""
     raw = source.read_bytes()
-    clean = sanitise_rdf(raw, seed=seed)
+    clean = sanitise_rdf(raw)
     assert_nothing_survives(raw, clean)
     atomic_write_bytes(destination, clean)

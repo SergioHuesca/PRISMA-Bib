@@ -8,6 +8,7 @@ belong under ``unit``, same as any other pure-logic module in this repo.
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -353,9 +354,10 @@ _RDF_RECORD = (
     "<api:scopusId>70123456789</api:scopusId>"
     "<api:eid>2-s2.0-70123456789</api:eid>"
     "<prism:doi>10.1234/real.doi.2020</prism:doi>"
-    "<dc:title>Licensed Title About Quasar Photometry</dc:title>"
+    "<dc:title>Licensed Heading About Quasar Photometry</dc:title>"
     "<prism:publicationName>Journal of Licensed Venues</prism:publicationName>"
     "<prism:coverDate>2020-05-17</prism:coverDate>"
+    "<api:citedbyCount>87</api:citedbyCount>"
     "<dc:creator><rdf:Seq><rdf:li>"
     f'<api:Author rdf:about="https://api.elsevier.com/content/author/author_id/{_REAL_AUTHOR}">'
     f"<api:authid>{_REAL_AUTHOR}</api:authid><api:surname>Realsurname</api:surname>"
@@ -395,7 +397,7 @@ def test_sanitise_rdf__a_record__replaces_every_value_and_keeps_asjc() -> None:
         assert real not in text
     assert "ASJC/2200" in text
     assert "<api:code>2200</api:code>" in text
-    assert "2020-05-17" in text
+    assert "2020-05-17" not in text
 
 
 @pytest.mark.unit
@@ -506,3 +508,52 @@ def test_assert_nothing_survives__an_unsanitised_copy__is_caught() -> None:
 def test_rdf_fixtures__every_recording__is_within_the_sanitiser_vocabulary(fixture: Path) -> None:
     """A fixture the sanitiser would now refuse has drifted from what it vouches for."""
     sanitise_rdf(fixture.read_bytes())
+
+
+_PROSE_TAGS = ("dc:title", "prism:publicationName", "prism:keyword", "skos:prefLabel")
+_PLACEHOLDER = re.compile(r"(Title|Venue|Keyword|Affiliation|Label) \d+")
+
+
+def _prose_values(document: bytes) -> list[str]:
+    root = ET.fromstring(document)
+    return [
+        el.text or ""
+        for tag in _PROSE_TAGS
+        for el in root.iter("{" + _RDF_URI[tag.split(":")[0]] + "}" + tag.split(":")[1])
+    ]
+
+
+_RDF_URI = {
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "prism": "http://prismstandard.org/namespaces/basic/2.0/",
+    "skos": "http://www.w3.org/2004/02/skos/core#",
+}
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__prose__becomes_numbered_placeholders_with_no_source_word() -> None:
+    clean = sanitise_rdf(_RDF_RECORD)
+
+    values = _prose_values(clean)
+    assert values
+    assert all(_PLACEHOLDER.fullmatch(value) for value in values)
+    source_words = {w for v in _prose_values(_RDF_RECORD) for w in re.findall(r"[A-Za-z]{3,}", v)}
+    output_words = set(re.findall(r"[A-Za-z]{3,}", clean.decode()))
+    assert not source_words & output_words
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__different_texts_in_two_records__give_identical_output() -> None:
+    other = _rdf_with("Licensed Heading About Quasar Photometry", "x").decode()
+    other = other.replace("Journal of Licensed Venues", "Y").replace("photometric redshift", "Z")
+    other = other.replace("Institute of Licensed Studies", "Q").replace("Engineering (all)", "R")
+
+    assert sanitise_rdf(other.encode()) == sanitise_rdf(_RDF_RECORD)
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__date_and_count__keep_no_exact_value() -> None:
+    clean = sanitise_rdf(_RDF_RECORD).decode()
+
+    assert "<prism:coverDate>2020-06-15<" in clean
+    assert "<api:citedbyCount>1<" in clean
