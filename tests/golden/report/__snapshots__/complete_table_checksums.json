@@ -1,0 +1,25 @@
+{
+  "table_checksums": {
+    "abstract_runs": "f1d4ce09610b7e918bb9078ddc72db59f87b97e5212043044a76cc00e4915b67",
+    "affiliations": "ffe1a37835eb5913c20c62f51b5ff08326d2ab3bb8f126b9721dc4578ce35a8f",
+    "authors": "3eff385e713f9b44b0d9c45917e7652a4fc589deba755bf4136e6104200a1bda",
+    "citation_snapshots": "d4a944778abcfeca421f8b9788708ebe1083bb1eca0cfc4c4c47c3f874a4317f",
+    "fulltext_assets": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "fulltext_sections": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "keywords": "43880ebae42662d695f60ea7929a51e8c9ddd83d7ff3f65ed485144d49847f4f",
+    "malformed_entries": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "openalex_records": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "openalex_search_runs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "provenance_conflicts": "3f95efda598e89f2c70b7e0307bf69cbe735c3a4ea0dfe7e6f4b2e5c9078021e",
+    "record_affiliations": "cd4a2cfbef6cd77fedc145d4b324bacb25a81ba8d6eb3774d1fd97139178909f",
+    "record_authors": "4eef850ecf01255a2a2deef4de919995f296acf8600db63d376d18712928c0eb",
+    "record_keywords": "3645a61134c1bca6d70cd73e90e5236752f168be172a25595623ee0171842c3c",
+    "record_subject_area_coverage": "48ac5eef550c1e05ce8ba75ebdc0b51cf7ccb7912407edfa672b382b021187af",
+    "records": "0a997aaa7d8d157fab79689659c22dcbc1ab092ba86f9f3634f22148a848781e",
+    "registered_records": "1b3c6cb7b7cf3957ae2ebbd79022b4d202465947b5c09dbbee8787be6978260f",
+    "run_duplicates": "2f88a674d24b5b792228d85472ccad32c0e956f84e233e44fd5c0f5a072d762c",
+    "runs": "f557a1eb98b35fdb822a26cec37ffb13ccaf23bca1e79c67cfc59c5ed2d4f157",
+    "subject_areas": "26061844c6e6f9a4fa02c32326cb18cd8d9269d368878b6a35c5e08d89733d45",
+    "venues": "66d649ae7352212225974de4ef2157233b50ebe83fceed78b0cd117084189dfe"
+  }
+}
