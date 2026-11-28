@@ -55,6 +55,7 @@ from prismabib.capture.enrich import capture_abstracts
 from prismabib.capture.manifest import AbstractRunManifest, RunManifest
 from prismabib.capture.manual_commands import register_manual_commands
 from prismabib.capture.openalex_search_commands import openalex_search as _openalex_search_command
+from prismabib.capture.paging import SplitPlan
 from prismabib.capture.progress import CaptureProgress
 from prismabib.capture.registrations import (
     REVERSAL_REASONS,
@@ -65,6 +66,7 @@ from prismabib.capture.registrations import (
     reverse_registration,
 )
 from prismabib.capture.search_plan import dry_run_plan, format_plan
+from prismabib.capture.search_standard import capture_standard_search, standard_summary
 from prismabib.capture.writer import capture_search, check_search_can_start
 from prismabib.config import ProjectsRootSettings
 from prismabib.credentials import credentials_app, openalex_key_missing
@@ -476,7 +478,8 @@ def _render_progress(emit: Callable[[str], None]) -> Callable[[CaptureProgress],
         elif progress.event == "page":
             total = progress.total_results
             seen = f"{progress.records_seen:,}" + (f" of {total:,}" if total is not None else "")
-            emit(f"  page {progress.pages_done} written -- {seen} records captured, cursor saved")
+            tail = "" if progress.standard else ", cursor saved"
+            emit(f"  page {progress.pages_done} written -- {seen} records captured{tail}")
         else:
             emit(f"Run {progress.run_id} sealed; Layer 0 is now immutable.")
 
@@ -539,10 +542,12 @@ def search(
 ) -> None:
     """Run (or resume) the Scopus capture into the immutable Layer 0 archive.
 
-    Long-running and it spends your weekly Scopus quota. Interrupting is safe:
-    every page is written to disk as it arrives and a cursor is saved after
-    each one, so re-running this command resumes from the last page written
-    instead of re-fetching it.
+    Long-running and it spends your weekly Scopus quota. In the COMPLETE Search
+    view, interrupting is safe: every page is written to disk as it arrives and
+    a cursor is saved after each one, so re-running this command resumes from
+    the last page written instead of re-fetching it. In the STANDARD view
+    (no cursor) the query is split by year, counted, and each part is read by
+    offset; the run is sealed only when it reaches the API's own total.
     """
     with _reporting_errors():
         project = Project.open(slug, root=root)
@@ -552,28 +557,64 @@ def search(
                 _echo(line)
             return
         check_search_can_start(project)  # every refusal that needs no request comes first
+        standard = search_view(project) == "STANDARD"
 
         _echo_err(f"Capturing Scopus for project {slug!r} into {project.raw_dir}")
-        _echo_err(
-            "This spends weekly Scopus API quota. Every page is persisted as it arrives "
-            "and a cursor is saved after each one, so Ctrl-C loses nothing: re-run "
-            f"`prismabib search {slug}` to resume from the last page written."
-        )
+        _echo_err(_search_banner(slug, standard=standard))
         _echo_err()
 
         try:
             with _capture_progress(_echo_err) as on_progress:
-                manifest = capture_search(project, on_progress=on_progress)
+                manifest = _capture(project, standard=standard, on_progress=on_progress)
         except KeyboardInterrupt:
             _echo_err()
-            _echo_err(
-                "Interrupted. Every page already fetched is in Layer 0 and the cursor is "
-                f"saved -- re-run `prismabib search {slug}` to continue from there."
-            )
+            _echo_err(_interrupted_message(slug, standard=standard))
             raise typer.Exit(code=_EXIT_INTERRUPTED) from None
 
         _echo_err()
         _print_manifest(manifest, slug=slug, raw_dir=project.raw_dir)
+
+
+def _search_banner(slug: str, *, standard: bool) -> str:
+    """What ``search`` says before it spends quota, in the project's Search view."""
+    if standard:
+        return (
+            "This spends weekly Scopus API quota, in the STANDARD view (no cursor): the query is "
+            "counted by year, the plan is printed, then each part is read by offset. The run is "
+            "sealed only when it reaches the API's own total; otherwise it stays unsealed."
+        )
+    return (
+        "This spends weekly Scopus API quota. Every page is persisted as it arrives "
+        "and a cursor is saved after each one, so Ctrl-C loses nothing: re-run "
+        f"`prismabib search {slug}` to resume from the last page written."
+    )
+
+
+def _capture(
+    project: Project, *, standard: bool, on_progress: Callable[[CaptureProgress], None]
+) -> RunManifest:
+    """Run the capture of the project's Search view; a STANDARD one prints its plan first."""
+    if standard:
+        return capture_standard_search(project, on_progress=on_progress, on_plan=_echo_plan)
+    return capture_search(project, on_progress=on_progress)
+
+
+def _echo_plan(plan: SplitPlan) -> None:
+    for line in format_plan(plan):
+        _echo_err(line)
+    _echo_err()
+
+
+def _interrupted_message(slug: str, *, standard: bool) -> str:
+    if standard:
+        return (
+            "Interrupted. Every page already read is in Layer 0, but the run is not sealed and "
+            f"`prismabib search {slug}` starts a new run."
+        )
+    return (
+        "Interrupted. Every page already fetched is in Layer 0 and the cursor is "
+        f"saved -- re-run `prismabib search {slug}` to continue from there."
+    )
 
 
 def _print_manifest(manifest: RunManifest, *, slug: str, raw_dir: Path) -> None:
@@ -592,6 +633,9 @@ def _print_manifest(manifest: RunManifest, *, slug: str, raw_dir: Path) -> None:
     _echo(f"  payload_sha256 {manifest.payload_sha256}")
     _echo(f"  client_version {manifest.client_version}")
     _echo(f"  criteria       {manifest.criteria_version}")
+    if manifest.view == "STANDARD":
+        for line in standard_summary(raw_dir / manifest.run_id):
+            _echo(f"  {line}")
     _echo()
     _echo(f"Next: prismabib build {slug}")
 

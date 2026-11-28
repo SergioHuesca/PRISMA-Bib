@@ -24,6 +24,7 @@ import json
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -262,6 +263,20 @@ class _Reader:
         return manifest
 
 
+def standard_summary(run_dir: Path) -> list[str]:
+    """The lines ``search`` prints about a sealed STANDARD run: parts, passes, repeats, size mark."""
+    record = json.loads((run_dir / PAGING_RECORD_FILENAME).read_text(encoding="utf-8"))
+    lines = [
+        f"parts          {len(record['parts'])} (read by offset, no cursor)",
+        f"passes         {len(record['passes'])}",
+        f"repeated       {record['repeated_entries']:,} repeated entries (not duplicates)",
+        f"paging record  {PAGING_RECORD_FILENAME} (digest {record['digest']})",
+    ]
+    if record["beyond_measured_size"]:
+        lines.append(f"size           beyond the measured size of {MEASURED_SIZE:,} records")
+    return lines
+
+
 def capture_standard_search(
     project: Project,
     *,
@@ -324,4 +339,5 @@ __all__ = [
     "PAGING_RECORD_FILENAME",
     "IncompleteSearchError",
     "capture_standard_search",
+    "standard_summary",
 ]

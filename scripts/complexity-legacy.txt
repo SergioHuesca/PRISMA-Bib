@@ -21,7 +21,7 @@ src/prismabib/capture/openalex_search.py capture_openalex_search 1 36
 src/prismabib/capture/registrations.py classify_work 1 12
 src/prismabib/capture/registrations.py read_response 1 22
 src/prismabib/capture/registrations.py register_candidate 1 13
-src/prismabib/capture/writer.py capture_search 1 15
+src/prismabib/capture/writer.py capture_search 1 14
 src/prismabib/cli.py _print_store_stats 1 20
 src/prismabib/cli.py init 1 12
 src/prismabib/credentials.py _edited 1 12

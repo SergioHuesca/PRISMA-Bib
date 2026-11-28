@@ -56,8 +56,12 @@ def requests_per_pass(plan: SplitPlan) -> int:
     return sum(ceil(part.total / ScopusClient.PAGE_SIZE) for part in plan.parts)
 
 
-def format_plan(plan: SplitPlan, counting_requests: int) -> list[str]:
-    """The lines a dry run prints: totals, each part, requests per pass, requests sent."""
+def format_plan(plan: SplitPlan, counting_requests: int | None = None) -> list[str]:
+    """The lines of the plan: totals, each part, requests per pass.
+
+    A dry run passes the counting requests it sent and gets the two closing lines; a search
+    that goes on to read leaves it ``None`` and prints the plan alone.
+    """
     beyond = (
         f" -- beyond the measured size of {MEASURED_SIZE:,} records"
         if (plan.total > MEASURED_SIZE)
@@ -73,7 +77,10 @@ def format_plan(plan: SplitPlan, counting_requests: int) -> list[str]:
             f"Requests per pass: {requests_per_pass(plan):,} (pages of {ScopusClient.PAGE_SIZE}; "
             "each part gets up to 5 passes, fewer once it is complete)"
         ),
-        f"Counting requests sent: {counting_requests:,}",
-        "Dry run: nothing was written.",
     ]
+    if counting_requests is not None:
+        lines += [
+            f"Counting requests sent: {counting_requests:,}",
+            "Dry run: nothing was written.",
+        ]
     return lines
