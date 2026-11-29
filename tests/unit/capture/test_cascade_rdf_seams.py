@@ -268,7 +268,12 @@ def test_rdf_report__counts_the_latest_answer_of_each_record(tmp_path: Path) -> 
 
 
 def _acc() -> Any:
-    return SimpleNamespace(malformed_entries=[])
+    return SimpleNamespace(
+        malformed_entries=[],
+        seen_record_ids={f"scopus:2-s2.0-{_ID}"},
+        cascade_affiliations={},
+        rdf_fields={},
+    )
 
 
 def _manifest(run_dir: Path) -> Any:
@@ -287,6 +292,7 @@ def test_load_rdf_cascade_run__good_malformed_altered_and_disagreeing(tmp_path: 
     _load_rdf_cascade_run(acc, run, _manifest(run))
 
     assert [row[0] for row in acc.malformed_entries] == ["20260103T000000Z-cccccccc"]
+    assert list(acc.rdf_fields) == [f"scopus:2-s2.0-{_ID}"]
     raw = json.loads((run / "manifest.json").read_text("utf-8"))
     raw["requests"][0]["outcomes"][0]["outcome"] = "absent"
     (run / "manifest.json").write_text(json.dumps(raw), "utf-8")
