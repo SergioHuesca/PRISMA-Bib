@@ -47,7 +47,7 @@ the ethics route (G2), the reporting scope (G9), and a rehearsal of the screen s
 
 - The participant's skill in bibliometrics, systematic reviews, or screening.
 - The quality of the participant's research question.
-- Whether a particular Scopus key has the COMPLETE view. That is decided by Elsevier and the participant's institution.
+- Whether a particular Scopus key has the entitlement for the project's Search view (COMPLETE, or STANDARD where a project uses it). That is decided by Elsevier and the participant's institution.
   The Scopus-only mode (`scopus`) is not part of this round.
 - Whether `numbers.json` reproduces on a different computer. That is a separate check.
 - macOS and Linux. Those participants are welcome. Their results are reported on their own line.

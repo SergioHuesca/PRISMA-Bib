@@ -17,13 +17,14 @@ At the end you will have:
 
 ## Do you have Scopus access?
 
-Do you have Scopus access (an API key with the COMPLETE view, usually through an institution)?
+Do you have Scopus access (an API key with the COMPLETE view, usually through an institution, or a key that can read only the STANDARD view)?
 
 | Your answer | Source mode | What you need | Where it is covered |
 | --- | --- | --- | --- |
 | No | `openalex` | A free OpenAlex key. No Scopus key is read. | [Install](#install) and [The OpenAlex-only walkthrough](#the-openalex-only-walkthrough), in full |
 | Not sure | `openalex` | The same as No, for now. The tool cannot check your access. | The same as No, and the paragraph below for checking later |
 | Yes | `scopus` | A Scopus key entitled to the COMPLETE view, and an institutional token if you are off campus. | [The Scopus path](#the-scopus-path) |
+| Yes, but the key reads only STANDARD | `scopus+openalex` (required) | A Scopus key entitled to STANDARD, and an OpenAlex key | [The combined path](#the-combined-path) and the warning in [The Scopus path](#the-scopus-path) |
 | Yes, and you want OpenAlex to fill gaps | `scopus+openalex` | The Scopus key, and an OpenAlex key (the OpenAlex steps use it when it is set). | [The combined path](#the-combined-path) |
 
 Your answer is recorded per project when you run `init`, with `--sources openalex`,
@@ -58,8 +59,10 @@ cases, and the message says to create a new project instead:
   runs or an active registration.
 
 Whether a key may use the COMPLETE view is decided by Elsevier and by your institution.
-prismabib cannot change that. The search is refused rather than run on a lower view. A
-researcher without a subscription therefore cannot run a Scopus search. Mode `openalex`
+prismabib cannot change that. In a COMPLETE project the search is refused rather than run on a
+lower view. A researcher without a COMPLETE subscription cannot run a COMPLETE search. A project
+created with the STANDARD Search view can run with a key that reads only STANDARD; see the warning
+in [The Scopus path](#the-scopus-path). Mode `openalex`
 exists for that case: it searches OpenAlex with a free key. It returns different records from
 Scopus, and the methods text says which source you used. Read
 [Limitations](methodology/limitations.md) before you cite its numbers.
@@ -989,14 +992,21 @@ Use this path if you answered yes and you want a Scopus-only review (mode `scopu
 below are the Scopus steps this page has always had, with the credentials step added. The same
 path in more detail, with a look at the Layer 0 files, is in [Run a New Review](how-to/run-a-new-review.md).
 
-!!! warning "A Scopus project needs a Scopus API key entitled to the COMPLETE view, and many researchers do not have one"
+!!! warning "A Scopus project needs a Scopus API key entitled to its Search view, and many researchers do not have one"
 
-    `ScopusClient.search` always requests `view=COMPLETE` and **never** falls back to
-    `STANDARD`. A 403 raises `EntitlementError` and the run stops. That is deliberate:
-    `STANDARD` omits `authkeywords`, the full `author` block and `dc:description`, so a
-    set of records built from it would be missing author keywords, affiliations and abstracts
-    while looking complete — quietly biasing every keyword and geography analysis built on
-    it afterwards.
+    In a `COMPLETE` project (the default), `ScopusClient.search` requests `view=COMPLETE` and
+    **never** falls back to `STANDARD`. A 403 raises `EntitlementError` and the run stops. That
+    is deliberate: `STANDARD` omits `authkeywords`, the full `author` block and `dc:description`,
+    so a set of records built from it would be missing author keywords, affiliations and
+    abstracts while looking complete — quietly biasing every keyword and geography analysis
+    built on it afterwards.
+
+    A `STANDARD` Search view is a recorded deviation ([ADR 0047](architecture/adr/0047-standard-search-view.md)). It is meant for a key that can read only that view. This was measured on one key.
+    Choose it when your key can read `STANDARD` but not `COMPLETE`: `init --search-view STANDARD`
+    in a terminal, or the Search view choice when you create the project in the app. It needs
+    source mode `scopus+openalex` and an OpenAlex key. The Search view cannot change once a
+    search is sealed. Its limits are in
+    [Limitations](methodology/limitations.md#search-view-standard).
 
     The `COMPLETE` entitlement is granted to **subscribing institutions**, not to personal
     or free keys. In practice:
@@ -1188,10 +1198,11 @@ Five rules that change published counts, all enforced in code:
 - **An inverted year window is refused.** `year_start: 2026` with `year_end: 2015` would
   match no record at all and report that automation excluded your entire set of records.
 
-!!! warning "subject_areas cannot be enforced on records captured from the Scopus Search API"
+!!! warning "subject_areas cannot be enforced on records captured from the Scopus Search API in a COMPLETE project"
 
-    The Search API's `view=COMPLETE` response does not carry subject-area codes, so no
-    record captured by prismabib has any. Rather than let the filter quietly
+    In a `COMPLETE` project, the Search API's `view=COMPLETE` response does not carry
+    subject-area codes, so no record captured by prismabib search has any. In a `STANDARD`
+    project, `prismabib enrich` is refused and `prismabib cascade` supplies them from Scopus RDF. Rather than let the filter quietly
     become a no-op — a PRISMA diagram claiming a restriction that never ran — a non-empty
     `subject_areas` against records with no subject-area data raises `ConfigError`.
 
@@ -1421,8 +1432,8 @@ truncates them.
 
 | Error | What it means | What to do |
 | --- | --- | --- |
-| `EntitlementError` | HTTP 403: your key is valid, but not entitled to `view=COMPLETE` | Run from your institution's network, or get an institutional token. The search is refused rather than silently lowered to `STANDARD`; no field-level fallback is implemented yet |
-| `AuthError` | HTTP 401: the key itself was rejected | Check `SCOPUS_API_KEY`; check you did not paste the key into `SCOPUS_INSTTOKEN` |
+| `EntitlementError` | HTTP 403: your key is valid, but not entitled to the project's Search view. On a search, the message names the Search view setting (`[search] view` in `project.toml`) | Run from your institution's network, or get an institutional token. In a `COMPLETE` project the search is refused rather than lowered to `STANDARD`. Nothing changes the view on its own; a new project is needed to use another view once a search is sealed |
+| `AuthError` | HTTP 401: the key itself was rejected. On a search, the message also names the Search view setting, because a 401 cannot be told apart from a wrong key | Check `SCOPUS_API_KEY`; check you did not paste the key into `SCOPUS_INSTTOKEN`. If the key is right, check it can read the project's Search view |
 | `QuotaExceededError` | A quota is exhausted: the weekly Scopus quota, or a server-reported reset more than an hour away (prismabib raises rather than sleeping until it) | Wait for the reset, then run the same command again. Everything already captured is in Layer 0 and resumable. A `fulltext` run stops at the error (it does not fail each remaining record) and stays unsealed; the next `prismabib fulltext` resumes it |
 | `ConfigError: … SCOPUS_API_KEY` | No `.env` and no environment variable | `uv run prismabib credentials set scopus`, or `cp .env.example .env` |
 | `ConfigError` naming a `criteria.yaml` key | An unknown key — usually a typo | The message names the closest valid key and lists what is valid in that block |
@@ -1446,8 +1457,9 @@ These are the differences:
   question, then yes to "Also fill missing fields of Scopus records from OpenAlex?".
 - **Search.** `search`, `build` and `flow` are the same as in the Scopus path.
 - **Filling gaps.** `prismabib cascade <slug>` fills missing fields from OpenAlex. Each value
-  keeps a label that names its source. It fetches Scopus `STANDARD` and `META` only with
-  `--opt-in` and an explicit `--scopus-budget`. `prismabib openalex <slug>` runs the OpenAlex
+  keeps a label that names its source. In a `COMPLETE` project it fetches Scopus `STANDARD` and
+  `META` only with `--opt-in` and an explicit `--scopus-budget`. In a `STANDARD` project it asks
+  Scopus for RDF, with no opt-in. `prismabib openalex <slug>` runs the OpenAlex
   step alone. Neither command runs in mode `scopus`.
 - **`openalex-search`** is refused in this mode. The OpenAlex-only search is for mode `openalex`.
 - **Switching back.** You cannot move this project to `scopus` once OpenAlex enrichment runs

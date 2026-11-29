@@ -74,7 +74,7 @@ What works:
 
 - **Scopus acquisition** into an immutable, sealed Layer 0 archive: cursor pagination, a
   header-aware rate limiter, an HTTP cache, and a resumable cursor so an interrupted run
-  costs no quota to continue. `view=COMPLETE` is mandatory; the client never silently falls back to a lesser view.
+  costs no quota to continue. In a `COMPLETE` project, `view=COMPLETE` is mandatory; the client never silently falls back to a lesser view. A `STANDARD` project reads by offset with no cursor, in publication-year parts, and seals a run only when it is complete ([ADR 0047](architecture/adr/0047-standard-search-view.md)).
 - **The Layer 1 DuckDB store**, rebuilt from Layer 0 by one function (`build_store`), with
   deterministic per-table checksums that do not depend on the DuckDB version or on the
   machine's timezone.
@@ -115,7 +115,7 @@ uv run prismabib flow my-review
 
 # Scopus (mode scopus)
 uv run prismabib init my-scopus-review --sources scopus --title "My review"
-uv run prismabib credentials set scopus        # a Scopus key entitled to COMPLETE
+uv run prismabib credentials set scopus        # a Scopus key entitled to your Search view (COMPLETE by default)
 uv run prismabib search my-scopus-review
 uv run prismabib build my-scopus-review
 uv run prismabib flow my-scopus-review
@@ -125,8 +125,10 @@ Edit the two files each `init` names before the search step: `[openalex_query] s
 `[query]` in `project.toml`, and the year window in `criteria.yaml`.
 
 **A review runs on one source, chosen per project.** A Scopus review needs a Scopus API key
-entitled to `view=COMPLETE`, which subscribing institutions are granted and personal keys are
-not. Without Scopus access, a review runs on OpenAlex with a free key (source mode `openalex`).
+entitled to its Search view. In the default view, `COMPLETE`, subscribing institutions are granted
+that entitlement and personal keys are not. A project created with the `STANDARD` Search view runs
+with a key that can read only that view; its limits are in
+[Limitations](methodology/limitations.md#search-view-standard). Without Scopus access, a review runs on OpenAlex with a free key (source mode `openalex`).
 [Getting Started](getting-started.md) opens with that access question and walks the
 OpenAlex-only path from clone to a first screening decision.
 

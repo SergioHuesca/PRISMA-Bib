@@ -28,6 +28,10 @@ One systematic review, with its query, eligibility criteria, captured data and d
 **Source mode**:
 Which databases a project searches: OpenAlex only, Scopus only, or Scopus plus OpenAlex filling gaps. Recorded per project and fixed once a search or a decision exists.
 
+**Search view**:
+Which Scopus Search view a project's searches use: `COMPLETE` (the default) or `STANDARD`. It is set when the project is created and can be edited until its first search is sealed; after that it is fixed. A `STANDARD` search reads by offset in publication-year parts and sends no cursor. It is a recorded deviation from the build plan ([ADR 0047](docs/architecture/adr/0047-standard-search-view.md)).
+_Avoid_: entitlement (that is what the key holds; the Search view is what the project asks for)
+
 **Run**:
 One execution of a search, stored in Layer 0 with a manifest describing it.
 
@@ -48,12 +52,16 @@ As in PRISMA 2020: an investigation that may be described in several reports. Th
 **Registered record**:
 A record a reviewer adds because the search missed it. It is counted on its own line in the flow and never added to the identified count.
 
+**Repeated entry**:
+A record returned again within one search by repeated reading, which a `STANDARD` search uses to reach every record of a result set. It is counted in the paging record. It is never a duplicate in the PRISMA diagram, and it is never added to the identified count.
+_Avoid_: duplicate
+
 **Enrichment**:
-Fetching only the subject-area codes of every record from Scopus Abstract Retrieval, which the search does not return, so that a subject-area restriction can be applied. It must be complete before screening, because a half-enriched set of records cannot be filtered by subject area.
+In a `COMPLETE` project, fetching only the subject-area codes of every record from Scopus Abstract Retrieval, which the search does not return, so that a subject-area restriction can be applied. It must be complete before screening, because a half-enriched set of records cannot be filtered by subject area. In a `STANDARD` project enrichment is refused; the cascade's RDF step supplies the subject areas instead.
 _Avoid_: OpenAlex enrichment (that is the cascade)
 
 **Cascade**:
-Filling a record's missing abstract, authors, affiliations and keywords (not subject-area codes) from further sources in a fixed order: Scopus STANDARD, then Scopus META, then OpenAlex. The two Scopus steps run only when you opt in and set a Scopus budget; otherwise only OpenAlex runs. When the two Scopus steps run, they supply affiliations only. Records with no DOI are first looked up in OpenAlex by title, to find a DOI for the Scopus steps.
+Filling a record's missing fields from further sources, in a fixed order. In a `COMPLETE` project the order is Scopus STANDARD, then Scopus META, then OpenAlex. The two Scopus steps run only when you opt in and set a Scopus budget; otherwise only OpenAlex runs. When they run, they supply affiliations only, and subject-area codes come from enrichment. In a `STANDARD` project the order is Scopus Abstract Retrieval RDF, once for each record, then OpenAlex. No opt-in is needed. The RDF step fills authors, author keywords, subject areas and affiliations; the abstract still comes from OpenAlex or manual entry. Records with no DOI are first looked up in OpenAlex by title, to find a DOI for the Scopus steps.
 
 ### Eligibility
 

@@ -112,7 +112,7 @@ Given a count in a figure or table (e.g., "1,771 records"), here's how to verify
 
 2. **Check the query and view:**
    - `manifest.query` must match your review's search strategy
-   - `manifest.view` must be `"COMPLETE"` (anything else means the review is incomplete)
+   - `manifest.view` must be the project's Search view: `"COMPLETE"` in a `COMPLETE` project, or `"STANDARD"` in a `STANDARD` project, whose run is sealed only when it is complete ([ADR 0047](adr/0047-standard-search-view.md))
 
 3. **Verify the hash:**
    - Concatenate all `.jsonl` files listed in `manifest.payload_files`, in order

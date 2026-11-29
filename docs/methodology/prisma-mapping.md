@@ -72,7 +72,7 @@ comparing two reviews' numbers needs to know them:
 - **A record with no Layer 1 data on a dimension is never excluded on that dimension.**
   A `NULL` language, or a record with no `subject_areas` rows, passes. This matters
   concretely: `store/load.py` documents that the Scopus Search API `view=COMPLETE` responses
-  this codebase captures carry no subject-area codes at all, so the strict reading would let
+  this codebase captures in a `COMPLETE` project carry no subject-area codes at all, so the strict reading would let
   a data-source limitation masquerade as a screening decision and empty the set of records. In mode
   `openalex` a work's subject area comes from its primary topic, so the same concern does not
   arise unless no work in the set of records has a mapped subfield.
@@ -199,8 +199,9 @@ things about a review:
   is the work's index in its response's `results` array, not a line of the file (ADR 0042,
   Decision 5).
 
-Three things `duplicates_across_searches` is **not**:
+Four things `duplicates_across_searches` is **not**:
 
+- It is not a repeated entry. In a `STANDARD` project, repeated reading can return one record more than once within one search. Such a repeated entry is counted in the paging record. It is never a PRISMA duplicate, and it is never added to `identified`, so the first flow equation holds unchanged ([ADR 0047](../architecture/adr/0047-standard-search-view.md)).
 - It is not `StoreStats.duplicate_doi_groups` / `duplicate_records`. Those count *distinct*
   records that share a normalised DOI. Both of those records are in `records` and both are
   screened; nothing is removed. See [Limitations](limitations.md#no-cross-database-deduplication).

@@ -9,6 +9,8 @@ so another key or another institution may get different results.
 
 A later measurement, on 2026-11-27, covers Search `STANDARD` paging and sample coverage. It is in [Search STANDARD paging and sample coverage (2026-11-27)](#search-standard-paging-and-sample-coverage-2026-11-27). Reading a whole result set without a cursor is in [Reading a whole STANDARD result set without a cursor (2026-11-27)](#reading-a-whole-standard-result-set-without-a-cursor-2026-11-27). RDF was not measured in those two sections. It was measured on 2026-11-27 on 200 records: see [RDF measurement on 200 records (2026-11-27)](#rdf-measurement-on-200-records-2026-11-27).
 
+**Note (2026-11-30).** Issue #490 implements Search view `STANDARD` for a project that chooses it. A `STANDARD` search reads by offset, in publication-year parts, with repeated passes, and sends no cursor. It also reads RDF for each record in the cascade. This reverses the paging no-go recorded on 2026-11-27. Offset paging was adopted without written confirmation from Elsevier. The decision is recorded in [ADR 0047](../architecture/adr/0047-standard-search-view.md). `COMPLETE` projects are unchanged. The sections below keep the measurements and decisions as they were made on their dates. Where one of them says a procedure is not implemented or a decision is pending, that was true on its date only.
+
 | API | View | Result |
 |---|---|---|
 | Search (`/search/scopus`) | `STANDARD` | 200 |
@@ -19,7 +21,7 @@ A later measurement, on 2026-11-27, covers Search `STANDARD` paging and sample c
 
 ## Widest Search view available: `STANDARD`
 
-Search `STANDARD` is the widest view this key can read, but only without the `cursor` parameter: on 2026-11-27 every cursor request under `STANDARD` was refused (see [Search STANDARD paging and sample coverage (2026-11-27)](#search-standard-paging-and-sample-coverage-2026-11-27)). Code reading: `ScopusClient.search` always sends a cursor, so for this key it would be refused on page 1; the client was not run. Abstract Retrieval `META` as JSON adds
+Search `STANDARD` is the widest view this key can read, but only without the `cursor` parameter: on 2026-11-27 every cursor request under `STANDARD` was refused (see [Search STANDARD paging and sample coverage (2026-11-27)](#search-standard-paging-and-sample-coverage-2026-11-27)). Code reading (2026-11-25): `ScopusClient.search` always sent a cursor, so for this key it would be refused on page 1; the client was not run then. The `COMPLETE` path still sends a cursor. A `STANDARD` project does not use that method since #490. Abstract Retrieval `META` as JSON adds
 only a few fields over it: an author block for one sampled record, `dc:publisher`, `srctype` and
 `link` (see below). It costs one call per record against a separate quota, so it is not a
 practical bulk path.
@@ -59,11 +61,16 @@ which one is right.
 
 ## Consequences for the project
 
-- `prismabib search` always requests `view=COMPLETE` ([ADR 0028, Decision 7](../architecture/adr/0028-field-level-fallback-cascade.md#7-what-this-does-not-change)).
+- In a `COMPLETE` project, `prismabib search` requests `view=COMPLETE` ([ADR 0028, Decision 7](../architecture/adr/0028-field-level-fallback-cascade.md#7-what-this-does-not-change)). A `STANDARD` project never sends a `COMPLETE` request (#490).
   This key gets HTTP 401 for `COMPLETE`. The client maps 401 to `AuthError` and 403 to
   `EntitlementError` (`src/prismabib/sources/scopus.py`). The measurements above are raw HTTP
-  calls, not runs of `prismabib search`, so the 401 branch has not been run end to end with
-  this key. A `COMPLETE` entitlement, usually tied to an institutional subscription, is needed.
+  calls, not runs of `prismabib search`. On 2026-11-25 the 401 branch had not been run end to end
+  with this key. A `COMPLETE` entitlement, usually tied to an institutional subscription, is needed
+  for a `COMPLETE` project.
+- **The search refusal since #490.** A 401 or 403 on a `search` request names the Search view
+  setting (`[search] view` in `project.toml`). It says that the key may lack the entitlement to the
+  chosen view. The 401 text keeps its checks on the key, because a 401 cannot be told apart from a
+  wrong key. Nothing switches to another view on a refusal.
 - **The 401 path.** Outside an opt-in run, a 401 from Scopus stops the command with
   `AuthError`. The message begins `Scopus rejected the API key (HTTP 401) for`, followed by the
   endpoint and a checklist about `SCOPUS_API_KEY` and `SCOPUS_INSTTOKEN`. The checklist
@@ -76,14 +83,17 @@ which one is right.
   a 403)
   ([ADR 0028, Resolved decisions, item 1](../architecture/adr/0028-field-level-fallback-cascade.md#resolved-decisions)).
 - `prismabib enrich` (subject areas, [ADR 0011](../architecture/adr/0011-abstract-retrieval-for-subject-areas.md))
-  requests `view=FULL`, also closed to this key.
-- The cascade's Scopus steps (levels 2 and 3 of [ADR 0028](../architecture/adr/0028-field-level-fallback-cascade.md),
+  requests `view=FULL`, also closed to this key. In a `STANDARD` project `enrich` is refused and
+  names `cascade`.
+- Before #490, the cascade's Scopus steps (levels 2 and 3 of [ADR 0028](../architecture/adr/0028-field-level-fallback-cascade.md),
   Search `STANDARD` and Abstract `META` as JSON) supply affiliations only. The glossary's Cascade
   entry and [ADR 0041](../architecture/adr/0041-field-level-provenance-and-cascade-completion.md)
   (Decision 1a) say so. They do not supply the abstract, the full author list, keywords,
   subject areas or references. The RDF/XML route in the experiment below returns more. It is a
-  follow-up, not current behavior: the code does not request RDF, and switching level 3 to RDF
-  is a code change that needs the Main Flow and its own spec. Level 2 (`search_standard_by_dois`) sends one request per batch of up to 25 DOIs, with no cursor (code reading), so the cursor refusal of 2026-11-27 does not apply to it as coded. It was not re-run on 2026-11-27; the code records one live single-DOI request (2026-10-21, HTTP 200) and says the multi-DOI form is not verified.
+  follow-up for `COMPLETE` projects: their cascade does not request RDF. In a `STANDARD` project
+  the cascade asks Abstract Retrieval `META` as RDF/XML once for each record without a held answer,
+  and fills authors, author keywords, subject areas and affiliations from it (#490, ADR 0047). The
+  abstract still comes from OpenAlex or manual entry there. In `COMPLETE` projects, level 2 (`search_standard_by_dois`) sends one request per batch of up to 25 DOIs, with no cursor (code reading), so the cursor refusal of 2026-11-27 does not apply to it as coded. It was not re-run on 2026-11-27; the code records one live single-DOI request (2026-10-21, HTTP 200) and says the multi-DOI form is not verified.
 
 ## Quota observed
 
@@ -157,16 +167,16 @@ another source (OpenAlex returned one for 10 of 10).
 
 ### Recommended path with this key
 
-This is a recommendation for later work. It is not what the project's cascade does today. It was written before the 2026-11-27 cursor finding and does not consider cursor paging, so step 1 below does not hold as written.
+This was a recommendation for later work. On 2026-11-25 it was not what the project's cascade did. It was written before the 2026-11-27 cursor finding and does not consider cursor paging, so step 1 below does not hold as written. Since #490, a `STANDARD` project runs these three steps: offset paging for step 1, RDF for step 2 and OpenAlex for step 3 (see the note at the top of this page).
 
 1. Search `STANDARD` for the ids and the basic metadata. Every cursor request under `STANDARD`, including the first page, was refused on this key (2026-11-27), so this step is not settled.
-   Note (2026-11-27): the ids and basic metadata of step 1 were read without a cursor for result sets of up to 6,602 records; see [Reading a whole STANDARD result set without a cursor (2026-11-27)](#reading-a-whole-standard-result-set-without-a-cursor-2026-11-27). The procedure there was pieced together from separate tests and is not implemented in prismabib. Step 2 was measured again on 2026-11-27, on 200 records: see [RDF measurement on 200 records (2026-11-27)](#rdf-measurement-on-200-records-2026-11-27). Step 3 was not measured as a route. #490 plans to reverse the no-go recorded [below](#search-standard-paging-and-sample-coverage-2026-11-27) for #467 and to build offset paging; that is not implemented.
+   Note (2026-11-27): the ids and basic metadata of step 1 were read without a cursor for result sets of up to 6,602 records; see [Reading a whole STANDARD result set without a cursor (2026-11-27)](#reading-a-whole-standard-result-set-without-a-cursor-2026-11-27). The procedure there was pieced together from separate tests and was not implemented in prismabib on 2026-11-27. Step 2 was measured again on 2026-11-27, on 200 records: see [RDF measurement on 200 records (2026-11-27)](#rdf-measurement-on-200-records-2026-11-27). Step 3 was not measured as a route. #490 reverses the no-go recorded [below](#search-standard-paging-and-sample-coverage-2026-11-27) for #467 and builds offset paging for `STANDARD` projects.
 2. Abstract Retrieval `META` with `Accept: application/rdf+xml`, one call per record, for the
    full author list, affiliations, author keywords, ASJC subject areas and references.
 3. The abstract from OpenAlex.
 
-The project's current level-3 fallback (ADR 0028) asks for `META` as JSON and does not request
-RDF, so it gets none of the RDF-only fields. Switching it to RDF is a code change that needs the
+Before #490, the project's level-3 fallback (ADR 0028) asked for `META` as JSON and did not request
+RDF, so it got none of the RDF-only fields. Switching it to RDF is a code change that needs the
 Main Flow and its own spec.
 
 ### Limits of the experiment
@@ -189,7 +199,7 @@ record content, key or personal detail is recorded on this page.
 Cursor paging is refused under `STANDARD` for this key, so the check failed.
 Offset paging with `start` returned complete result sets for two of the four queries and first
 pages for the other two. Offset paging is outside the project's spec, so using it needs a new
-decision. The decision recorded for #467 is no-go. No Abstract Retrieval request was sent, so
+decision. The decision recorded for #467 was no-go. #490 reversed it on 2026-11-30 (see the note at the top of this page). No Abstract Retrieval request was sent, so
 this measurement has no RDF results.
 
 ### Cursor requests
@@ -401,19 +411,17 @@ No sort tried can be trusted on its own.
 - **One-go run** (769 records): 769 distinct in the first pass. The per-part limit was 1,000, and 769
   is under it, so this run split nothing.
 
-### Procedure (not implemented in prismabib)
+### Procedure (pieced together from tests on 2026-11-27; built for STANDARD projects by #490)
 
-The five steps below are not implemented in prismabib.
+The five steps below were not implemented in prismabib when they were measured. #490 builds them for `STANDARD` projects, with these rules that differ from the list:
 
-1. Split the query by `PUBYEAR` until each part is small enough (5,000 is the hard limit). If one year
-   is still too large, split it into `X` and `AND NOT X` on `DOCTYPE`, `SUBJAREA`, `SRCTYPE` or the
-   load date. Keep the base query in parentheses and put every `AND NOT` clause last.
+1. Split the query by `PUBYEAR` into parts of at most 1,000 records. A single year above 1,000 and up to 5,000 records is one part. A single year above 5,000 refuses the search. No other split dimension is used, so the `AND NOT` splits are not used.
 2. Check that every split adds up to its parent.
-3. Read each part with `start` = 0, 25, 50 and so on, `count=25`, in the default order, keyed by EID.
-4. While a part's distinct EIDs are fewer than its total, read it again (another sort, or the default
-   again) and take the union. Stop after a fixed number of passes and report the part as incomplete;
-   never accept it silently.
-5. Stop if a total changes during the read.
+3. Read each part with `start` = 0, 25, 50 and so on, `count=25`, keyed by EID. Passes alternate between the default order and the load-date order.
+4. While a part's distinct EIDs are fewer than its total, read it again. A part gets at most 5 passes. A run that leaves a part incomplete is never sealed. It stays unsealed and resumable.
+5. Stop if a total changes during the read. The run is marked discarded, and its pages stay on disk.
+
+A sealed run needs every part complete and the union of distinct EIDs equal to the total of the whole query. Result sets above 6,602 records run, and are marked beyond the measured size.
 
 ### What was exercised live
 
@@ -591,4 +599,4 @@ Reasons, from the counts:
 
 On country, the matter went to the owner after the country finding. The owner kept Decision 18 of #490: no country is read from affiliation names, and RDF-only affiliations load without a country. The owner answered before any build, so nothing else returns to the owner on that point.
 
-Paging was not measured again here, and this decision does not rest on it. #490 plans offset paging, which reverses the no-go for #467 recorded above. That reversal belongs to #490 and its decision record, not to this measurement. The merge condition in #490 still applies: a live read of the owner's review query must seal, with distinct records equal to the API's own total, before the pull request merges.
+Paging was not measured again here, and this decision does not rest on it. #490 reverses the no-go for #467 recorded above, and builds offset paging for `STANDARD` projects. That reversal is recorded in the #490 decision record, not in this measurement. The merge condition in #490 is a live read of the owner's review query, which must seal with distinct records equal to the API's own total. Only counts are published from it.

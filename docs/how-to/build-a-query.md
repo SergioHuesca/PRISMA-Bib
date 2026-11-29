@@ -248,7 +248,7 @@ This filter is applied *after* Scopus returns results. Any record whose year fal
 
 ## Subject Areas—A Sharp Edge {#subject-areas}
 
-**Status: available since v0.12.0.** Subject-area filtering needs data the Search API does not return, so it requires a separate enrichment pass — `prismabib enrich` — against Scopus's Abstract Retrieval API. That endpoint had been addressed wrongly since v0.8.0 and never worked; it was fixed in v0.12.0. Abstract Retrieval is also a **different Scopus entitlement** from Search `view=COMPLETE`, so a key that captures your records may still be refused here. Read on for the workaround if it is.
+**Status: available since v0.12.0.** In a `COMPLETE` project, subject-area filtering needs data the Search API does not return, so it requires a separate enrichment pass — `prismabib enrich` — against Scopus's Abstract Retrieval API. In a `STANDARD` project `enrich` is refused, and `prismabib cascade` supplies the subject areas from Scopus RDF. That endpoint had been addressed wrongly since v0.8.0 and never worked; it was fixed in v0.12.0. Abstract Retrieval is also a **different Scopus entitlement** from Search `view=COMPLETE`, so a key that captures your records may still be refused here. Read on for the workaround if it is.
 
 Subject-area codes are Scopus's classification of papers into fields: `COMP` (Computer Science), `ENGI` (Engineering), `LIFE` (Life Sciences), etc. They are useful for narrowing to your discipline.
 
@@ -280,7 +280,7 @@ If you use `SUBJAREA(...)` in an explicit query, leave `subject_areas: []` in `c
 
 ### When This Feature Is Ready
 
-Abstract Retrieval enrichment is merged and `prismabib enrich` is available (see Subject Areas above). Fill `subject_areas` in `criteria.yaml`, run `prismabib enrich` to fetch the subject-area codes from Abstract Retrieval, and the criteria filtering enforces the restriction.
+Abstract Retrieval enrichment is merged and `prismabib enrich` is available (see Subject Areas above). Fill `subject_areas` in `criteria.yaml`, run `prismabib enrich` (COMPLETE) or `prismabib cascade` (STANDARD) to fetch the subject-area codes, and the criteria filtering enforces the restriction.
 
 ---
 
@@ -564,7 +564,8 @@ uv run prismabib build carbon-capture
 | `ConfigError: ... must not be a bare string (got 'all'); did you mean the single-term group {'all': ['all']}?` | You wrote **one table instead of a list of tables** — `compound_terms = {all = [...]}` rather than `compound_terms = [{all = [...]}]`. The message is misleading here: `compound_terms` is iterated, and iterating a table yields its *keys*, so prismabib sees the string `'all'` and reports that. It is not describing what you wrote. | Wrap it: `compound_terms = [{all = [...]}]`, or use the `[[query.compound_terms]]` header form, which cannot be written wrong |
 | `ValidationError: query has no terms: ...both empty` | Both `terms` and `compound_terms` are empty | Add at least one term to either list |
 | `ConfigError: temporal.year_end precedes temporal.year_start` | Year window is inverted (e.g., `year_start: 2026, year_end: 2010`) | Swap the two values |
-| `ConfigError: ... restricts subject_areas to [...], but not one of the ... records in this corpus carries subject-area data` | Trying to filter by subject_areas on records from the Search API | Leave `subject_areas: []` and use `SUBJAREA(...)` in the query instead |
+| `ConfigError: ... restricts subject_areas to [...], but not one of the ... records in this corpus carries subject-area data` | Trying to filter by subject_areas on records from the Search API in a `COMPLETE` project | Leave `subject_areas: []` and use `SUBJAREA(...)` in the query instead |
+| `ConfigError: ... restricts subject_areas to [...], but not one of the ... records carries subject-area data this build recognises` or `... records have no answer from Scopus about their subject areas yet` | A `STANDARD` project: the restriction waits for the cascade to answer every record. A refused answer and a single 404 count as answered. Ten 404s in a row, before any record has been answered, stop the call; those 404s are not answered and are asked again on the next run | Run `prismabib cascade` to completion, then rebuild |
 | `ConfigError: version ... is not a semantic version` | `version` in criteria.yaml is not `MAJOR.MINOR.PATCH` shaped | Use `0.1.0`, `1.0.0`, etc. |
 | `ConfigError: an unknown key is not a criteria.yaml key` | Typo in criteria.yaml (e.g., `language:` instead of `languages:`) | Check spelling; the message names the closest valid key |
 
