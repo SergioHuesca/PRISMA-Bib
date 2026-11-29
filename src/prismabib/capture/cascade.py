@@ -356,8 +356,8 @@ def resumable_rdf_run(project: Project) -> tuple[Path, _Progress] | None:
     return None
 
 
-def rdf_requests(project: Project) -> list[CascadeRequest]:
-    """Every request of the project's RDF runs, oldest first: sealed runs, then the one to resume."""
+def sealed_rdf_requests(project: Project) -> list[CascadeRequest]:
+    """Every request of the project's sealed RDF runs, oldest first."""
     base = project.raw_dir / SCOPUS_CASCADE_DIRNAME
     requests: list[CascadeRequest] = []
     for run_dir in sorted(base.iterdir()) if base.is_dir() else []:
@@ -367,6 +367,12 @@ def rdf_requests(project: Project) -> list[CascadeRequest]:
             )
             if manifest.response_media_type == RDF_MEDIA_TYPE:
                 requests += manifest.requests
+    return requests
+
+
+def rdf_requests(project: Project) -> list[CascadeRequest]:
+    """Every request of the project's RDF runs, oldest first: sealed runs, then the one to resume."""
+    requests = sealed_rdf_requests(project)
     if (resumable := resumable_rdf_run(project)) is not None:
         requests += resumable[1].requests
     return requests

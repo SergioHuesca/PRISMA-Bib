@@ -21,6 +21,7 @@ from prismabib.prisma.log import DecisionLog
 from prismabib.project import Project
 from prismabib.screening import ui
 from prismabib.screening.queue import ScreeningQueue
+from prismabib.screening.standard_warnings import screening_warnings
 from prismabib.source_mode import load_mode_events
 from prismabib.stage import PrismaStage
 from prismabib.user_settings import REVIEWER_NAME_KEY, read_user_setting
@@ -48,6 +49,18 @@ def missing(project: Project) -> list[str]:
     if not project.db_path.is_file():
         out.append("The store is not built yet. Finish the Build step.")
     return out
+
+
+def warnings_markdown(project: Project) -> str:
+    """The notice a STANDARD project shows above Start; empty for any other view. Never blocks."""
+    if (found := screening_warnings(project)) is None:
+        return ""
+    return (
+        f"**Not processed by the cascade:** {found.not_processed} · "
+        f"**No abstract:** {found.no_abstract}  \n"
+        "_You can still screen; records the cascade did not process or that have no abstract "
+        "show less to judge by. A manual abstract lowers the second count after a rebuild._"
+    )
 
 
 def creation_reviewer(project: Project) -> str:

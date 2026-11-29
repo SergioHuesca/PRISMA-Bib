@@ -93,6 +93,7 @@ from prismabib.project import Project
 from prismabib.report.export import ExportResult, export_project
 from prismabib.report.fill import fill_manuscript
 from prismabib.report.methods import orphaned_decisions_text
+from prismabib.screening.standard_warnings import screening_warnings, warning_lines
 from prismabib.search_view import SearchView, search_view
 from prismabib.source_commands import register_source_commands
 from prismabib.source_mode import SourceMode, git_user_name, require_command
@@ -713,6 +714,7 @@ def build(
                 "WARNING: orphaned-decision listing skipped: "
                 f"the decision log could not be read ({exc})"
             )
+        _print_screening_warnings(project)
 
 
 def _print_orphans(project: Project) -> None:
@@ -721,6 +723,13 @@ def _print_orphans(project: Project) -> None:
     if text:
         _echo()
         _echo(text)
+
+
+def _print_screening_warnings(project: Project) -> None:
+    """Warn, on stderr, of the unprocessed and abstract-less records of a STANDARD project."""
+    if (warnings := screening_warnings(project)) is not None:
+        for line in warning_lines(warnings):
+            _echo_err(line)
 
 
 def _print_store_stats(stats: StoreStats, *, slug: str, db_path: Path) -> None:
@@ -880,6 +889,7 @@ def flow(
         _print_flow(counts, slug=slug, mode=project.source_mode)
         _print_orphans(project)
         _warn_if_inconsistent(counts, mode=project.source_mode)
+        _print_screening_warnings(project)
 
 
 @app.command()
