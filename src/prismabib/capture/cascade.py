@@ -17,14 +17,13 @@ each request, so a retry can overshoot by a few); a weekly-quota 429 stops the r
 seal with ``stop_reason`` ``budget`` or ``quota``; unattempted identifiers have no outcome.
 
 **The RDF run** (:func:`capture_rdf_cascade`, a STANDARD project, #490). One Abstract
-Retrieval ``META`` request per record, answered as RDF/XML, needs no opt-in and no cap; the
+Retrieval ``META`` request per record, answered as RDF/XML, needs no opt-in (an optional cap); the
 run's ``trigger`` is ``search_view``. Each 200 body is stored byte for byte as
 ``response-NNNN.rdf`` (``encoding`` ``raw``, ``sha256`` of the file); a 401, 403 or 404 body
 is stored as in the other kind. A refused or malformed answer aborts the call and leaves the
-run unsealed (refusals and resume are later tickets).
-
-**Not here (later PRs).** Resuming an unsealed run and the "already held" reuse rule: an
-interrupted run leaves ``progress.json`` and is simply abandoned.
+run unsealed. The next call resumes the newest unsealed RDF run (``resumable_rdf_run``); a cap
+(``request_cap``, this call's responses only) or weekly-quota stop seals it, and the manifest
+holds the requests of every call that wrote to the run and the cap of the sealing call.
 
 **The key.** A body containing the API key or institution token is never written
 (:class:`~prismabib.capture.openalex.ApiKeyInBodyError`); the manifest holds a boolean.
@@ -50,6 +49,7 @@ from prismabib.capture.layout import (
     SCOPUS_CASCADE_DIRNAME,
     atomic_write_bytes,
     guard_writable,
+    is_sealed,
     new_run_id,
 )
 from prismabib.capture.manifest import (
@@ -338,65 +338,106 @@ def _abort_if_malformed(progress: _Progress, eid: str) -> None:
         )
 
 
-def capture_rdf_cascade(
-    project: Project,
-    *,
-    scopus_ids: Iterable[str],
-    settings: Settings | None = None,
-    transport: httpx.BaseTransport | None = None,
-    rate_limiter: RateLimiter | None = None,
-) -> CascadeRunManifest | None:
-    """Ask Abstract Retrieval for RDF, once per record, and seal the run (#490 Decision 19).
+def resumable_rdf_run(project: Project) -> tuple[Path, _Progress] | None:
+    """The newest unsealed RDF run (interrupted, cancelled or aborted) and its sidecar, if any."""
+    base = project.raw_dir / SCOPUS_CASCADE_DIRNAME
+    for run_dir in sorted(base.iterdir(), reverse=True) if base.is_dir() else []:
+        sidecar = run_dir / PROGRESS_FILENAME
+        if run_dir.is_dir() and not is_sealed(run_dir) and sidecar.is_file():
+            progress = _Progress.model_validate_json(sidecar.read_text(encoding="utf-8"))
+            if progress.media_type == RDF_MEDIA_TYPE:
+                return run_dir, progress
+    return None
 
-    No opt-in and no request cap: the run's trigger is the project's Search view. A 401 or 403
-    raises ``AuthError`` or ``EntitlementError`` and a malformed answer raises
-    ``ValidationError``; both leave the run unsealed with the response stored. A weekly-quota
-    response seals the run with the work done.
 
-    Args:
-        project: A STANDARD project; everything is written under ``project.raw_dir``.
-        scopus_ids: Bare Scopus ids (``scopus:`` and ``2-s2.0-`` prefixes are stripped).
-        settings: Environment settings (the API key); defaults to ``Settings()``.
-        transport: An ``httpx`` transport, for tests.
-        rate_limiter: An injectable limiter, for tests.
+def _ask_rdf(client: ScopusClient, recorder: _Recorder, ids: list[str], cap: int | None) -> None:
+    """One request per id until the call's own cap or the weekly quota stops it."""
+    progress = recorder.progress
+    start = progress.responses_seen  # a resumed run already holds earlier calls' responses
+    for ident in ids:
+        if cap is not None and progress.responses_seen - start >= cap:
+            progress.stop_reason = "budget"
+            return
+        recorder.identifiers = [ident]
+        try:
+            client.abstract_meta_rdf(f"2-s2.0-{ident}")
+        except QuotaExceededError:
+            progress.stop_reason = "quota"
+            return
+        _abort_if_malformed(progress, f"2-s2.0-{ident}")
 
-    Returns:
-        The sealed run's manifest, or ``None`` when there is nothing to ask for.
 
-    Raises:
-        ValidationError: On an id that is not digits (no request, no directory), or a
-            malformed answer.
-        ApiKeyInBodyError: If a response body contains the key or token.
-    """
-    require_capability(project, "scopus_cascade")
+def _rdf_ids(scopus_ids: Iterable[str], request_cap: int | None) -> list[str]:
+    """The distinct bare ids to ask for; refuses a non-numeric id or a cap below 1."""
     ids = list(dict.fromkeys(i.removeprefix("scopus:").removeprefix("2-s2.0-") for i in scopus_ids))
     if bad := next((i for i in ids if not _EID_RE.fullmatch(f"2-s2.0-{i}")), None):
         raise ValidationError(f"Scopus id {bad!r} is not numeric (expected digits).")
-    if not ids:
-        logger.info("scopus_cascade.capture.nothing_to_request")
-        return None
-    resolved = settings if settings is not None else Settings()
-    values, secrets = _key_forms(resolved)
+    if request_cap is not None and request_cap < 1:
+        raise ValidationError("The request cap must be at least 1.")
+    return ids
+
+
+def _new_rdf_run(project: Project) -> tuple[Path, _Progress]:
     progress = _Progress(
         fallback_opt_in=False,
         trigger="search_view",
         media_type=RDF_MEDIA_TYPE,
         started_at=datetime.now(UTC),
     )
-    run_dir = _open_run(project, progress)
+    return _open_run(project, progress), progress
+
+
+def capture_rdf_cascade(
+    project: Project,
+    *,
+    scopus_ids: Iterable[str],
+    request_cap: int | None = None,
+    settings: Settings | None = None,
+    transport: httpx.BaseTransport | None = None,
+    rate_limiter: RateLimiter | None = None,
+) -> CascadeRunManifest | None:
+    """Ask Abstract Retrieval for RDF, once per record, and seal the run (#490 Decisions 19, 22).
+
+    No opt-in: the run's trigger is the project's Search view. An unsealed RDF run of the
+    project (interrupted, cancelled or aborted) is resumed instead of starting a new one. The
+    cap counts only the HTTP responses of this call, retries included, so a retried request can
+    overshoot it. A cap or weekly-quota stop seals the run with the work done. A 401 or 403
+    raises ``AuthError`` or ``EntitlementError`` and a malformed answer raises
+    ``ValidationError``; both leave the run unsealed with the response stored.
+
+    Args:
+        project: A STANDARD project; everything is written under ``project.raw_dir``.
+        scopus_ids: Bare Scopus ids (``scopus:`` and ``2-s2.0-`` prefixes are stripped).
+        request_cap: Cap on this call's HTTP responses (at least 1); ``None`` for no cap.
+        settings: Environment settings (the API key); defaults to ``Settings()``.
+        transport: An ``httpx`` transport, for tests.
+        rate_limiter: An injectable limiter, for tests.
+
+    Returns:
+        The sealed run's manifest, or ``None`` when there is nothing to ask for and no run to
+        resume.
+
+    Raises:
+        ValidationError: On an id that is not digits or a cap below 1 (no request, no
+            directory), or a malformed answer.
+        ApiKeyInBodyError: If a response body contains the key or token.
+    """
+    require_capability(project, "scopus_cascade")
+    ids = _rdf_ids(scopus_ids, request_cap)
+    resumed = resumable_rdf_run(project)
+    if not ids and resumed is None:
+        logger.info("scopus_cascade.capture.nothing_to_request")
+        return None
+    resolved = settings if settings is not None else Settings()
+    values, secrets = _key_forms(resolved)
+    run_dir, progress = resumed if resumed is not None else _new_rdf_run(project)
+    progress.cap = request_cap  # the cap of the call that seals
     recorder = _Recorder(run_dir, progress, secrets=secrets)
     recorder.view = "META"
     http = httpx.Client(transport=transport, timeout=30.0, event_hooks={"response": [recorder]})
     try:
         with ScopusClient(resolved, http_client=http, rate_limiter=rate_limiter) as client:
-            for ident in ids:
-                recorder.identifiers = [ident]
-                try:
-                    client.abstract_meta_rdf(f"2-s2.0-{ident}")
-                except QuotaExceededError:
-                    progress.stop_reason = "quota"
-                    break
-                _abort_if_malformed(progress, f"2-s2.0-{ident}")
+            _ask_rdf(client, recorder, ids, request_cap)
     finally:
         http.close()
     return _seal_and_log(project, run_dir, progress, api_key_used=bool(values))

@@ -361,6 +361,12 @@ def _rdf_report(project: Project) -> list[str]:
     return ["rdf: " + ", ".join(f"{n} {counts[n]}" for n in names)]
 
 
+_STOP_NOTES = {
+    "budget": "rdf: stopped at the request cap; run the cascade again for the rest",
+    "quota": "rdf: stopped by the weekly Scopus quota; run the cascade again later for the rest",
+}
+
+
 def _run_standard(
     project: Project,
     *,
@@ -370,24 +376,25 @@ def _run_standard(
     settings: Settings | None,
     out: Callable[[str], None],
 ) -> None:
-    """The cascade of a STANDARD project (#490 Decisions 19 and 20).
+    """The cascade of a STANDARD project (#490 Decisions 19 to 22).
 
     Prints the planned number of requests, asks Abstract Retrieval for RDF once for every
-    record that holds no answer, seals the run, rebuilds the store, runs OpenAlex over the
+    record that holds no answer (at most ``scopus_budget`` responses in this call; an unsealed
+    run is resumed), seals the run, rebuilds the store, runs OpenAlex over the
     targets computed from that store (titles first, as in a COMPLETE cascade, then DOIs), and
     builds again. An OpenAlex failure leaves the sealed RDF run. ``dry_run`` sends and writes
     nothing.
     """
-    if scopus_budget is not None:
-        raise ConfigError(
-            "--scopus-budget (a request cap) is not available yet for a STANDARD project."
-        )
     ids = rdf_targets(project)
     out(f"rdf: {len(ids)} Abstract Retrieval requests planned")
     if dry_run:
         out("openalex: planned after the RDF step, from the rebuilt store")
         return
-    capture_rdf_cascade(project, scopus_ids=ids, settings=settings)
+    sealed = capture_rdf_cascade(
+        project, scopus_ids=ids, request_cap=scopus_budget, settings=settings
+    )
+    if sealed is not None and sealed.stop_reason in _STOP_NOTES:
+        out(_STOP_NOTES[sealed.stop_reason])
     build_store(project, rebuild=True)
     targets = _targets(project)
     _, titles = _openalex_inputs(project, targets, refresh)
@@ -519,8 +526,11 @@ def cascade(
         typer.Option(
             "--scopus-budget",
             help=(
-                "Cap on Scopus HTTP responses for levels 2 and 3 together. Required with "
-                "--opt-in. The cap is approximate: a retried request can overshoot it by a few."
+                "Cap on Scopus HTTP responses of this call: levels 2 and 3 together (required "
+                "with --opt-in), or the RDF requests of a STANDARD project (valid without "
+                "--opt-in). Every response counts, retries included, so a retried request can "
+                "overshoot the cap by at most 4. A run stopped at the cap is sealed; the next "
+                "call asks only the records not yet answered."
             ),
         ),
     ] = None,
@@ -540,6 +550,8 @@ def cascade(
 
     In a STANDARD project the cascade needs no flag: it asks Scopus Abstract Retrieval for
     RDF once for every record that holds no answer, then fills the rest from OpenAlex.
+    --scopus-budget caps the requests of one call. A run stopped by the cap or the weekly
+    quota is sealed; one that was interrupted or aborted is resumed by the next call.
     """
     # Imported here: cli.py imports this module to register the command.
     from prismabib.cli import _echo, _reporting_errors

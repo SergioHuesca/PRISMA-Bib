@@ -16,6 +16,7 @@ import respx
 from typer.testing import CliRunner
 
 from prismabib.capture.layout import is_sealed
+from prismabib.capture.manifest import CascadeRunManifest
 from prismabib.cli import app
 from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
@@ -248,12 +249,60 @@ def test_cascade__the_keys_are_in_no_stored_file_and_no_output(tmp_path: Path) -
     assert _SCOPUS_KEY not in out and _OPENALEX_KEY not in out
 
 
-def test_cascade__scopus_budget__is_refused_until_the_cap_exists(tmp_path: Path) -> None:
+def test_cascade__scopus_budget__caps_the_rdf_requests_of_the_call_without_opt_in(
+    tmp_path: Path,
+) -> None:
+    project = _searched(tmp_path)
+    capped = Services()
+
+    code, out = _cascade(tmp_path, capped, "--scopus-budget", "2")
+
+    assert code == 0, out
+    assert "rdf: 5 Abstract Retrieval requests planned" in out
+    assert "request cap" in out
+    assert len(capped.rdf) == 2
+    (run_dir,) = _runs(project)
+    manifest = CascadeRunManifest.model_validate_json(
+        (run_dir / "manifest.json").read_text("utf-8")
+    )
+    assert (manifest.stop_reason, manifest.request_cap, manifest.requests_made) == ("budget", 2, 2)
+
+
+def test_cascade__after_a_capped_call__the_plan_leaves_out_the_held_and_a_new_run_asks_the_rest(
+    tmp_path: Path,
+) -> None:
+    project = _searched(tmp_path)
+    _cascade(tmp_path, Services(), "--scopus-budget", "2")
+
+    _, plan = _cascade(tmp_path, Services(), "--dry-run")
+    rest = Services()
+    code, out = _cascade(tmp_path, rest)
+
+    assert "rdf: 3 Abstract Retrieval requests planned" in plan
+    assert code == 0, out
+    assert len(rest.rdf) == 3
+    asked = {m["eid"] for r in rest.rdf if (m := _ABSTRACT.match(str(r.url)))}
+    assert len(asked) == 3 and len(_runs(project)) == 2
+
+
+def test_cascade__a_run_stopped_by_a_refusal__is_resumed_by_the_next_call(tmp_path: Path) -> None:
+    project = _searched(tmp_path)
+    _cascade(tmp_path, Services(rdf_status=403))
+    (aborted,) = _runs(project)
+
+    resumed = Services()
+    code, out = _cascade(tmp_path, resumed)
+
+    assert code == 0, out
+    assert len(resumed.rdf) == 5
+    assert _runs(project) == [aborted] and is_sealed(aborted)
+
+
+def test_cascade__scopus_budget_below_one__is_refused_before_any_request(tmp_path: Path) -> None:
     project = _searched(tmp_path)
     services = Services()
 
-    code, out = _cascade(tmp_path, services, "--scopus-budget", "10")
+    code, out = _cascade(tmp_path, services, "--scopus-budget", "0")
 
-    assert code != 0
-    assert "--scopus-budget" in out
+    assert code != 0 and "at least 1" in out
     assert services.events == [] and _runs(project) == []

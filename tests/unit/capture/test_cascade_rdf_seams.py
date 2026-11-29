@@ -15,13 +15,25 @@ import httpx
 import pytest
 
 from prismabib.capture import cascade_commands
-from prismabib.capture.cascade import _key_forms, capture_rdf_cascade, rdf_outcomes
-from prismabib.capture.cascade_commands import _rdf_report, _run_standard
+from prismabib.capture.cascade import (
+    _ask_rdf,
+    _key_forms,
+    _Progress,
+    _rdf_ids,
+    _Recorder,
+    _save,
+    capture_rdf_cascade,
+    rdf_outcomes,
+    resumable_rdf_run,
+)
+from prismabib.capture.cascade_commands import _rdf_report, _run_standard, _Target
 from prismabib.capture.cascade_rdf import held_scopus_ids, rdf_targets
+from prismabib.capture.manifest import CascadeIdentifierOutcome, CascadeRequest
 from prismabib.config import Settings
-from prismabib.errors import ConfigError, StoreError, ValidationError
+from prismabib.errors import StoreError, ValidationError
 from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
+from prismabib.sources.scopus import RDF_MEDIA_TYPE
 from prismabib.store.load import _load_rdf_cascade_run
 from tests.store_helpers import make_entry, write_sealed_rdf_run, write_sealed_run
 
@@ -326,17 +338,186 @@ def test_run_standard__order__plan_rdf_build_titles_write_back_dois_build(
     assert lines[-1] == "fields"
 
 
-def test_run_standard__dry_run_and_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_standard__dry_run__sends_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls = _stub_run(monkeypatch)
     lines: list[str] = []
-    project = _project(tmp_path)
 
     _run_standard(
-        project, scopus_budget=None, refresh=False, dry_run=True, settings=None, out=lines.append
+        _project(tmp_path),
+        scopus_budget=3,
+        refresh=False,
+        dry_run=True,
+        settings=None,
+        out=lines.append,
     )
+
     assert calls == [] and lines[0].startswith("rdf: 2 ")
-    with pytest.raises(ConfigError, match="--scopus-budget"):
-        _run_standard(
-            project, scopus_budget=5, refresh=False, dry_run=False, settings=None, out=lines.append
-        )
-    assert calls == []
+
+
+@pytest.mark.parametrize("reason", ["budget", "quota"])
+def test_run_standard__budget__is_this_calls_request_cap__and_a_stop_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    _stub_run(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    def capture(project: Project, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return SimpleNamespace(stop_reason=reason)
+
+    monkeypatch.setattr(cascade_commands, "capture_rdf_cascade", capture)
+    lines: list[str] = []
+
+    _run_standard(
+        _project(tmp_path),
+        scopus_budget=7,
+        refresh=False,
+        dry_run=False,
+        settings=None,
+        out=lines.append,
+    )
+
+    assert seen["request_cap"] == 7
+    assert any(line.startswith("rdf: stopped") for line in lines)
+
+
+# -- resume (#505) -------------------------------------------------------------------------------
+
+
+def _answered(identifier: str, outcome: str) -> CascadeRequest:
+    return CascadeRequest(
+        index=0,
+        file="response-0000.rdf",
+        sha256="0" * 64,
+        encoding="raw",
+        view="META",
+        identifiers=[identifier],
+        http_status=200,
+        retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
+        outcomes=[
+            CascadeIdentifierOutcome(identifier=identifier, outcome=outcome, http_status=200)  # type: ignore[arg-type]
+        ],
+    )
+
+
+def _unsealed(
+    project: Project, name: str, *requests: CascadeRequest, media_type: str = RDF_MEDIA_TYPE
+) -> Path:
+    run_dir = project.raw_dir / "scopus-cascade" / name
+    run_dir.mkdir(parents=True)
+    _save(
+        run_dir,
+        _Progress(
+            fallback_opt_in=media_type != RDF_MEDIA_TYPE,
+            media_type=media_type,
+            started_at=datetime(2026, 1, 1, tzinfo=UTC),
+            requests=list(requests),
+        ),
+    )
+    return run_dir
+
+
+def test_resumable_rdf_run__none_without_an_unsealed_rdf_run(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    assert resumable_rdf_run(project) is None
+    _unsealed(project, "20260101T000000Z-aaaaaaaa", media_type="application/json")
+    assert resumable_rdf_run(project) is None
+
+
+def test_resumable_rdf_run__the_newest_unsealed_rdf_run(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _unsealed(project, "20260101T000000Z-aaaaaaaa", _answered("1", "value"))
+    newest = _unsealed(project, "20260102T000000Z-bbbbbbbb", _answered("2", "value"))
+
+    found = resumable_rdf_run(project)
+
+    assert found is not None and found[0] == newest
+
+
+def test_held_scopus_ids__the_run_to_resume_holds_its_answers_but_not_refused_or_malformed(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    _unsealed(
+        project,
+        "20260101T000000Z-aaaaaaaa",
+        _answered("1", "value"),
+        _answered("2", "absent"),
+        _answered("3", "not_found"),
+        _answered("4", "refused"),
+        _answered("5", "malformed"),
+    )
+
+    assert held_scopus_ids(project) == {"1", "2", "3"}
+
+
+def test_complete_cascade__an_unsealed_run_is_not_resumed_and_holds_nothing(
+    tmp_path: Path,
+) -> None:
+    """The held-answer rules are STANDARD's: a COMPLETE cascade still plans the same requests."""
+    project = Project.init("c", title="C", root=tmp_path)
+    _unsealed(
+        project,
+        "20260101T000000Z-aaaaaaaa",
+        _answered("5", "value"),
+        media_type="application/json",
+    )
+    target = _Target(None, "Title", 2020, scopus_id="5")
+
+    assert cascade_commands._plan(project, [target]) == ([], ["5"])  # pyright: ignore[reportPrivateUsage]
+    assert resumable_rdf_run(project) is None
+
+
+# -- the cap loop (#505) -------------------------------------------------------------------------
+
+
+def test_rdf_ids__strips_prefixes_dedups_and_refuses_a_bad_id_or_cap() -> None:
+    assert _rdf_ids(["scopus:1", "2-s2.0-1", "2"], None) == ["1", "2"]
+    with pytest.raises(ValidationError, match="numeric"):
+        _rdf_ids(["x1"], None)
+    with pytest.raises(ValidationError, match="at least 1"):
+        _rdf_ids(["1"], 0)
+
+
+class _CountingClient:
+    """Stands in for ScopusClient: every call adds ``cost`` responses to the progress."""
+
+    def __init__(self, progress: _Progress, cost: int = 1) -> None:
+        self.progress, self.cost, self.asked = progress, cost, []
+
+    def abstract_meta_rdf(self, eid: str) -> None:
+        self.asked.append(eid)
+        self.progress.responses_seen += self.cost
+        self.progress.requests.append(_answered(eid.removeprefix("2-s2.0-"), "value"))
+
+
+def _recorder(progress: _Progress, tmp_path: Path) -> _Recorder:
+    return _Recorder(tmp_path, progress, secrets=[])
+
+
+@pytest.mark.parametrize(
+    ("cap", "cost", "asked", "stop"),
+    [(None, 1, 3, "complete"), (3, 1, 3, "complete"), (2, 1, 2, "budget"), (2, 3, 1, "budget")],
+)
+def test_ask_rdf__the_cap_is_checked_before_each_request_on_responses_not_records(
+    tmp_path: Path, cap: int | None, cost: int, asked: int, stop: str
+) -> None:
+    progress = _Progress(fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC))
+    client = _CountingClient(progress, cost)
+
+    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], cap)  # type: ignore[arg-type]
+
+    assert (len(client.asked), progress.stop_reason) == (asked, stop)
+
+
+def test_ask_rdf__earlier_calls_responses_of_a_resumed_run_do_not_count(tmp_path: Path) -> None:
+    progress = _Progress(
+        fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC), responses_seen=50
+    )
+    client = _CountingClient(progress)
+
+    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], 2)  # type: ignore[arg-type]
+
+    assert len(client.asked) == 2 and progress.responses_seen == 52

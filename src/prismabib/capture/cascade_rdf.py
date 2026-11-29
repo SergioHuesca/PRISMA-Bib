@@ -2,9 +2,9 @@
 
 The targets are read from the raw, sealed STANDARD search runs, so they do not depend on a
 store or on which fields a record lacks. A record already holding an answer (``value``,
-``absent`` or ``not_found``) in a sealed RDF run is left out; a refused or malformed answer is
-not an answer. Records are returned as bare Scopus ids (the digits of the EID), in the order
-the searches listed them.
+``absent`` or ``not_found``) in a sealed RDF run or in the run to resume is left out; a
+refused or malformed answer is not an answer. Records are returned as bare Scopus ids (the
+digits of the EID), in the order the searches listed them.
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ from __future__ import annotations
 import json
 from typing import Final
 
+from prismabib.capture.cascade import resumable_rdf_run
 from prismabib.capture.enrich import _sealed_search_run_dirs  # pyright: ignore[reportPrivateUsage]
 from prismabib.capture.layout import RUN_MANIFEST_FILENAME, SCOPUS_CASCADE_DIRNAME, is_sealed
-from prismabib.capture.manifest import CascadeRunManifest, RunManifest
+from prismabib.capture.manifest import CascadeRequest, CascadeRunManifest, RunManifest
 from prismabib.errors import ValidationError
 from prismabib.project import Project
 from prismabib.sources.scopus import RDF_MEDIA_TYPE
@@ -60,8 +61,12 @@ def search_scopus_ids(project: Project) -> list[str]:
     return list(found)
 
 
+def _held_in(requests: list[CascadeRequest]) -> set[str]:
+    return {o.identifier for r in requests for o in r.outcomes if o.outcome in HELD_OUTCOMES}
+
+
 def held_scopus_ids(project: Project) -> set[str]:
-    """Records a sealed RDF run already answered with ``value``, ``absent`` or ``not_found``."""
+    """Records a sealed RDF run, or the run to resume, answered with a held outcome."""
     base = project.raw_dir / SCOPUS_CASCADE_DIRNAME
     held: set[str] = set()
     for run_dir in sorted(base.iterdir()) if base.is_dir() else []:
@@ -71,12 +76,9 @@ def held_scopus_ids(project: Project) -> set[str]:
             (run_dir / RUN_MANIFEST_FILENAME).read_text(encoding="utf-8")
         )
         if manifest.response_media_type == RDF_MEDIA_TYPE:
-            held.update(
-                o.identifier
-                for r in manifest.requests
-                for o in r.outcomes
-                if o.outcome in HELD_OUTCOMES
-            )
+            held |= _held_in(manifest.requests)
+    if (resumable := resumable_rdf_run(project)) is not None:
+        held |= _held_in(resumable[1].requests)
     return held
 
 
