@@ -16,6 +16,7 @@ store and prints the second table, per field, from the provenance columns of ``r
 from __future__ import annotations
 
 import json
+import threading
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from prismabib.capture.manifest import (
     OpenAlexTitle,
 )
 from prismabib.capture.openalex import capture_openalex, held
+from prismabib.capture.progress import CascadeProgress
 from prismabib.config import Settings
 from prismabib.errors import ConfigError, StoreError, ValidationError
 from prismabib.project import Project
@@ -375,6 +377,8 @@ def _run_standard(
     dry_run: bool,
     settings: Settings | None,
     out: Callable[[str], None],
+    cancel: threading.Event | None = None,
+    on_progress: Callable[[CascadeProgress], None] | None = None,
 ) -> None:
     """The cascade of a STANDARD project (#490 Decisions 19 to 22).
 
@@ -391,7 +395,12 @@ def _run_standard(
         out("openalex: planned after the RDF step, from the rebuilt store")
         return
     sealed = capture_rdf_cascade(
-        project, scopus_ids=ids, request_cap=scopus_budget, settings=settings
+        project,
+        scopus_ids=ids,
+        request_cap=scopus_budget,
+        settings=settings,
+        cancel=cancel,
+        on_progress=on_progress,
     )
     if sealed is not None and sealed.stop_reason in _STOP_NOTES:
         out(_STOP_NOTES[sealed.stop_reason])
@@ -418,6 +427,8 @@ def run_cascade(
     dry_run: bool = False,
     settings: Settings | None = None,
     emit: Callable[[str], None],
+    cancel: threading.Event | None = None,
+    on_progress: Callable[[CascadeProgress], None] | None = None,
 ) -> list[str]:
     """Run the cascade over ``project``, passing each report line to ``emit`` as it is produced.
 
@@ -426,6 +437,10 @@ def run_cascade(
     has validated the flags (``--opt-in`` needs a budget of at least 1, and a budget needs
     ``--opt-in``). A real run ends by rebuilding the store, then adds the per-field tables;
     ``dry_run`` makes no HTTP call and no write.
+
+    ``cancel`` and ``on_progress`` apply to the RDF requests of a STANDARD project: a set
+    ``cancel`` stops before the next request (``CaptureCancelledError``) and leaves the run
+    unsealed for the next call to continue; ``on_progress`` gets a ``CascadeProgress`` per request.
     """
     lines: list[str] = []
 
@@ -447,6 +462,8 @@ def run_cascade(
             dry_run=dry_run,
             settings=settings,
             out=out,
+            cancel=cancel,
+            on_progress=on_progress,
         )
         return lines
     targets = _targets(project)

@@ -713,11 +713,20 @@ def _log_unexpected(exc: BaseException) -> str:
     return f"The log is {path}."
 
 
+#: Set on a refusal whose own message must show: a refused search, a refused cascade request.
+_LIBRARY_MESSAGE_FLAGS = ("search_request", "cascade_request")
+
+
+def shows_library_message(exc: BaseException) -> bool:
+    """Whether the exception's own message is shown after the fixed sentence of its class."""
+    return any(getattr(exc, flag, False) for flag in _LIBRARY_MESSAGE_FLAGS)
+
+
 def translate(exc: BaseException) -> UserMessage:
     """Turn any exception into a sentence and the next step; never a traceback."""
     kind = _classify(exc)
     sentence = SENTENCES[kind] or str(exc)
-    if getattr(exc, "search_request", False):  # a refused search: the library names the cause
+    if shows_library_message(exc):
         sentence = f"{sentence} {exc}"
     next_step = NEXT_STEPS[kind]
     if kind is ErrorClass.VERSION:

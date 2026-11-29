@@ -28,4 +28,12 @@ class CaptureProgress:
     standard: bool = False
 
 
-__all__ = ["CaptureProgress"]
+@dataclass(frozen=True)
+class CascadeProgress:
+    """One report of the RDF cascade: requests answered in this call, of those planned for it."""
+
+    requests_done: int
+    requests_planned: int
+
+
+__all__ = ["CaptureProgress", "CascadeProgress"]

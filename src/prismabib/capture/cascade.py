@@ -32,7 +32,8 @@ holds the requests of every call that wrote to the run and the cap of the sealin
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+import threading
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -59,9 +60,16 @@ from prismabib.capture.manifest import (
     opt_in_accepted,
 )
 from prismabib.capture.openalex import ApiKeyInBodyError, _encode_line
+from prismabib.capture.progress import CascadeProgress
 from prismabib.capture.writer import payload_sha256
 from prismabib.config import Settings, require_scopus_key
-from prismabib.errors import AuthError, EntitlementError, QuotaExceededError, ValidationError
+from prismabib.errors import (
+    AuthError,
+    CaptureCancelledError,
+    EntitlementError,
+    QuotaExceededError,
+    ValidationError,
+)
 from prismabib.project import Project
 from prismabib.source_mode import require_capability
 from prismabib.sources.openalex import normalise_doi
@@ -403,8 +411,9 @@ def _request_rdf(client: ScopusClient, ident: str, *, may_abort: bool) -> bool:
         client.abstract_meta_rdf(f"2-s2.0-{ident}")
     except QuotaExceededError:
         return False
-    except (AuthError, EntitlementError):
+    except (AuthError, EntitlementError) as exc:
         if may_abort:
+            exc.cascade_request = True  # type: ignore[union-attr]  # the GUI shows this message
             raise
     return True
 
@@ -412,24 +421,41 @@ def _request_rdf(client: ScopusClient, ident: str, *, may_abort: bool) -> bool:
 def _stop_on_404s(recorder: _Recorder, count: int) -> None:
     """Retract the ``count`` 404s in a row and abort the call; the run stays unsealed."""
     _retract_404s(recorder.run_dir, recorder.progress, count)
-    raise EntitlementError(
+    stop = EntitlementError(
         f"Scopus answered {count} records in a row with HTTP 404 and none with an answer: the "
         "key probably lacks the Abstract Retrieval entitlement. The run stays unsealed; those "
         "records are asked again."
     )
+    stop.cascade_request = True  # type: ignore[attr-defined]  # the GUI shows this message
+    raise stop
+
+
+def _check_cancel(cancel: threading.Event | None) -> None:
+    """Stop at a request boundary; the run stays unsealed and the next call continues it."""
+    if cancel is not None and cancel.is_set():
+        raise CaptureCancelledError("The cascade was stopped; the next run continues it.")
 
 
 def _ask_rdf(
-    client: ScopusClient, recorder: _Recorder, ids: list[str], cap: int | None, *, answered: bool
+    client: ScopusClient,
+    recorder: _Recorder,
+    ids: list[str],
+    cap: int | None,
+    *,
+    answered: bool,
+    cancel: threading.Event | None = None,
+    notify: Callable[[CascadeProgress], None] = lambda _: None,
 ) -> None:
-    """One request per id until the call's own cap or the weekly quota stops it.
+    """One request per id until the call's own cap, the weekly quota or a cancel stops it.
 
     ``answered``: the project already holds an answer. A 401 or 403 on the call's first request
     then does not abort it, and neither do ten 404s in a row (#490 Decision 24, as in ``enrich``).
+    ``cancel`` is checked before each request; ``notify`` hears of each request once answered.
 
     Raises:
         AuthError: On a 401 that is the first request of a call with nothing answered.
         EntitlementError: Likewise on a 403, or after ten 404s in a row with nothing answered.
+        CaptureCancelledError: If ``cancel`` was set; the run stays unsealed.
     """
     progress = recorder.progress
     start = progress.responses_seen  # a resumed run already holds earlier calls' responses
@@ -438,10 +464,12 @@ def _ask_rdf(
         if cap is not None and progress.responses_seen - start >= cap:
             progress.stop_reason = "budget"
             return
+        _check_cancel(cancel)
         recorder.identifiers = [ident]
         if not _request_rdf(client, ident, may_abort=n == 0 and not answered):
             progress.stop_reason = "quota"
             return
+        notify(CascadeProgress(n + 1, len(ids)))
         last = progress.requests[-1]
         answered = answered or last.outcomes[0].outcome in _ANSWERED_IN_CALL
         not_found = not_found + 1 if last.http_status == 404 else 0
@@ -477,6 +505,8 @@ def capture_rdf_cascade(
     settings: Settings | None = None,
     transport: httpx.BaseTransport | None = None,
     rate_limiter: RateLimiter | None = None,
+    cancel: threading.Event | None = None,
+    on_progress: Callable[[CascadeProgress], None] | None = None,
 ) -> CascadeRunManifest | None:
     """Ask Abstract Retrieval for RDF, once per record, and seal the run (#490 Decisions 19, 22).
 
@@ -496,6 +526,9 @@ def capture_rdf_cascade(
         settings: Environment settings (the API key); defaults to ``Settings()``.
         transport: An ``httpx`` transport, for tests.
         rate_limiter: An injectable limiter, for tests.
+        cancel: When set (from any thread), the call stops before its next request and leaves
+            the run unsealed, to be resumed by the next call.
+        on_progress: Called with a ``CascadeProgress`` after each request is answered.
 
     Returns:
         The sealed run's manifest, or ``None`` when there is nothing to ask for and no run to
@@ -505,6 +538,7 @@ def capture_rdf_cascade(
         ValidationError: On an id that is not digits or a cap below 1 (no request, no
             directory).
         ApiKeyInBodyError: If a response body contains the key or token.
+        CaptureCancelledError: If ``cancel`` was set; the run is unsealed.
     """
     require_capability(project, "scopus_cascade")
     ids = _rdf_ids(scopus_ids, request_cap)
@@ -522,7 +556,15 @@ def capture_rdf_cascade(
     try:
         with ScopusClient(resolved, http_client=http, rate_limiter=rate_limiter) as client:
             held = bool(held_scopus_ids(project))
-            _ask_rdf(client, recorder, ids, request_cap, answered=held)
+            _ask_rdf(
+                client,
+                recorder,
+                ids,
+                request_cap,
+                answered=held,
+                cancel=cancel,
+                notify=on_progress or (lambda _: None),
+            )
     finally:
         http.close()
     return _seal_and_log(project, run_dir, progress, api_key_used=bool(values))

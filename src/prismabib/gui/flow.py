@@ -15,6 +15,7 @@ from prismabib.capture.registration_ui import (
     response_options,
 )
 from prismabib.errors import ValidationError
+from prismabib.gui import cascade_model as cm
 from prismabib.gui import flow_layer as fl
 from prismabib.gui import palette, service
 from prismabib.gui.service import UserMessage
@@ -26,11 +27,6 @@ NOTE = (
     "A Registered record has its own line and is never added to Identified."
 )
 CASCADE_POLL_MS = 1000
-CASCADE_NOTE = (
-    "A Record the search missed needs a captured OpenAlex response before you can register it. "
-    "This step asks OpenAlex for the candidates below, then rebuilds the store. "
-    "It asks Scopus for nothing. Registering never starts it."
-)
 REBUILD_NOTE = (
     "It is counted after the next build: open the Build step and rebuild the store. "
     "Registering starts nothing else."
@@ -195,7 +191,8 @@ def build_flow(project: Project, session: service.Session | None = None) -> pn.C
         if s.running:
             summary[0] = None
             head = "Stopping the cascade" if s.cancelling else "Running the cascade"
-            cascade_state.object = f"**{head}.** {s.progress or ''}"
+            bar.value = cm.progress_percent(s.progress)
+            cascade_state.object = f"**{head}.** {cm.progress_text(s.progress)}"
         elif s.outcome == "done":
             if summary[0] is None:
                 summary[0] = fl.cascade_summary(project)
@@ -203,11 +200,7 @@ def build_flow(project: Project, session: service.Session | None = None) -> pn.C
                 show_counts()
             cascade_state.object = summary[0]
         elif s.outcome == "cancelled":
-            cascade_state.object = (
-                "**Stopped as you asked.** Responses already captured were kept. "
-                "The store may not have been rebuilt: open the Build step and rebuild it "
-                "before you register."
-            )
+            cascade_state.object = cm.stopped_text(project)
         elif s.outcome == "failed" and s.error is not None:
             cascade_state.object = f"**The cascade failed.** {_sentence(s.error)}"
 
@@ -248,7 +241,7 @@ def build_flow(project: Project, session: service.Session | None = None) -> pn.C
         counts_pane,
         refresh,
         pn.pane.Markdown("## Get the OpenAlex responses for your candidates"),
-        pn.pane.Markdown(CASCADE_NOTE),
+        pn.pane.Markdown(cm.cascade_note(project)),
         cascade_state,
         bar,
         pn.Row(run, stop),
