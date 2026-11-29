@@ -20,26 +20,32 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
 
 from prismabib.errors import ValidationError
 from prismabib.models import PayloadRef
+from prismabib.sources.scopus_rdf import RdfAffiliation, RdfAuthor, RdfRecord
 from prismabib.store.load import (
     Corpus,
     _accumulate_keyword,
     _Accumulator,
     _affiliations_from_entry,
+    _author_id,
     _authors_from_entry,
+    _Cand,
     _cited_by_count_from_entry,
     _cover_date_from_entry,
     _doc_type_from_entry,
     _keyword_id,
     _normalise_keyword_term,
     _open_access_from_entry,
+    _rdf_cands,
     _record_from_entry,
     _record_id_from_entry,
+    _rows_exist,
     _sealed_run_dirs,
     _stats_from_connection,
     _subject_areas_from_entry,
@@ -334,3 +340,86 @@ def test__accumulate_keyword__punctuation_only_term__creates_no_rows() -> None:
     _accumulate_keyword(acc, record_id="scopus:1", raw_term="!!!", kind="author")
 
     assert (acc.keywords, acc.record_keywords) == ({}, set())
+
+
+def _rdf_record(**fields: Any) -> RdfRecord:
+    base: dict[str, Any] = {
+        "eid": "2-s2.0-9000000001",
+        "authors": (),
+        "keywords": (),
+        "subject_codes": (),
+        "affiliations": (),
+    }
+    return RdfRecord(**(base | fields))
+
+
+@pytest.mark.unit
+def test__rdf_cands__affiliation__keeps_the_scopus_id_and_has_no_country() -> None:
+    """Fails if a country or city is invented for an RDF affiliation (#490 Decision 18)."""
+    record = _rdf_record(affiliations=(RdfAffiliation("69000001", "University of Lima"),))
+
+    cand = _rdf_cands(record, "ref#1")["affiliations"]
+
+    assert (cand.source, cand.level, cand.value) == ("scopus-meta", 3, [])
+    assert cand.institutions == (("University of Lima", None, None, "69000001"),)
+
+
+@pytest.mark.unit
+def test__rdf_cands__author_without_surname__is_dropped_and_ids_stay_aligned() -> None:
+    """Fails if ids are zipped against the unfiltered list, shifting a Scopus id onto a name."""
+    record = _rdf_record(
+        authors=(
+            RdfAuthor("1", " ", "Nobody", ()),
+            RdfAuthor("", "Lee", "", ()),
+            RdfAuthor("3", "Ng", "Bo", ()),
+        )
+    )
+
+    cand = _rdf_cands(record, "ref#1")["authors"]
+
+    assert cand.people == (("Lee", None), ("Ng", "Bo"))
+    assert cand.ids == (None, "3")
+    assert cand.value == ["Lee", "Ng, Bo"]
+    assert cand.id_prefix == "cascade:9000000001"
+
+
+@pytest.mark.unit
+def test__rdf_cands__a_field_with_nothing_in_it__has_no_candidate() -> None:
+    """Fails if an empty field becomes a candidate that blocks OpenAlex's."""
+    assert _rdf_cands(_rdf_record(keywords=("!!!",)), "ref#1") == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("ids", "position", "expected"),
+    [
+        (("A1", None), 1, "A1"),
+        (("A1", None), 2, "cascade:9:2"),
+        ((), 1, "cascade:9:1"),
+    ],
+)
+def test__author_id__scopus_id_else_prefix_and_position(
+    ids: tuple[str | None, ...], position: int, expected: str
+) -> None:
+    cand = _Cand("scopus-meta", "r", [], id_prefix="cascade:9", ids=ids)
+
+    assert _author_id(cand, position) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("field_name", "source", "expected"),
+    [
+        ("authors", "scopus-complete", True),
+        ("keywords", "scopus-meta", True),
+        ("keywords", "openalex-topic", True),
+        ("authors", "scopus-meta", False),
+        ("affiliations", "scopus-meta", False),
+        ("authors", "openalex", False),
+    ],
+)
+def test__rows_exist__only_where_an_earlier_pass_wrote_them(
+    field_name: str, source: str, expected: bool
+) -> None:
+    """Fails if an RDF affiliation or author list is treated as already written."""
+    assert _rows_exist(field_name, _Cand(source, "r", [])) is expected

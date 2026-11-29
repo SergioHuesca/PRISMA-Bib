@@ -231,6 +231,7 @@ from prismabib.source_mode import checked_mode
 from prismabib.source_mode import keyword_kind as _project_keyword_kind
 from prismabib.sources import openalex as _openalex
 from prismabib.sources.scopus import RDF_MEDIA_TYPE, _as_list
+from prismabib.sources.scopus_rdf import RdfRecord, parse_rdf
 from prismabib.stage import PrismaStage
 from prismabib.store.checksums import TABLE_NAMES
 from prismabib.store.db import connect
@@ -670,6 +671,9 @@ class _Accumulator:
     level1: dict[str, dict[str, _Cand]] = field(default_factory=dict)
     #: record_id -> {2 or 3: the affiliation candidate of the latest sealed cascade run with a value}.
     cascade_affiliations: dict[str, dict[int, _Cand]] = field(default_factory=dict)
+    #: record_id -> ``authors`` or ``keywords`` -> the level-3 candidate of the latest sealed RDF
+    #: run with a value for that field (#490 Decision 17).
+    rdf_fields: dict[str, dict[str, _Cand]] = field(default_factory=dict)
     #: record_id -> field -> the level-4 candidate of the latest sealed OpenAlex run with a value.
     openalex_fields: dict[str, dict[str, _Cand]] = field(default_factory=dict)
     #: ``provenance_conflicts`` rows, in ``schema.sql`` column order, from :func:`_apply_provenance`.
@@ -1376,6 +1380,8 @@ class _Cand:
     people: tuple[_Person, ...] = ()
     institutions: tuple[_Institution, ...] = ()
     id_prefix: str = ""
+    #: The Scopus author id of each of ``people`` (``None`` where Scopus gave none).
+    ids: tuple[str | None, ...] = ()
 
     @property
     def level(self) -> int:
@@ -1488,6 +1494,42 @@ def _standard_affiliation_cand(record: Record, ref: str) -> _Cand | None:
     return _Cand(
         "scopus-standard", ref, countries, institutions=institutions, id_prefix=f"search:{ref}"
     )
+
+
+def _rdf_author_cand(record: RdfRecord, ref: str, prefix: str) -> _Cand | None:
+    """The level-3 author list of an RDF answer, without nameless authors; ids stay aligned."""
+    authors = [a for a in record.authors if a.surname.strip()]
+    if not authors:
+        return None
+    people = tuple((a.surname, a.given_name or None) for a in authors)
+    return _Cand(
+        "scopus-meta",
+        ref,
+        [f"{surname}, {given}" if given else surname for surname, given in people],
+        people=people,
+        id_prefix=prefix,
+        ids=tuple(a.author_id or None for a in authors),
+    )
+
+
+def _rdf_cands(record: RdfRecord, ref: str) -> dict[str, _Cand]:
+    """The level-3 candidates of one RDF answer; a field the answer leaves empty has no entry.
+
+    Affiliations keep their Scopus id and get no city and no country: the RDF carries none, and
+    none is read from a name (#490 Decision 18).
+    """
+    prefix = f"cascade:{record.eid.removeprefix('2-s2.0-')}"
+    out: dict[str, _Cand] = {}
+    if authors := _rdf_author_cand(record, ref, prefix):
+        out["authors"] = authors
+    if any(_normalise_keyword_term(term) for term in record.keywords):
+        out["keywords"] = _Cand("scopus-meta", ref, list(record.keywords))
+    if record.affiliations:
+        institutions = tuple((a.name, None, None, a.afid) for a in record.affiliations)
+        out["affiliations"] = _Cand(
+            "scopus-meta", ref, [], institutions=institutions, id_prefix=prefix
+        )
+    return out
 
 
 def _fold_entry_by_view(
@@ -2411,11 +2453,33 @@ def _verified_cascade_bytes(
     return data
 
 
-def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRunManifest) -> None:
-    """Check one sealed RDF cascade run against its bytes (#490 Decisions 20 and 25).
+def _fold_rdf_answer(acc: _Accumulator, relative_file: str, identifier: str, data: bytes) -> None:
+    """Attach what one readable RDF answer holds to the record it describes (#490 Decision 17).
 
-    The values reach the store tables in a later ticket. A 200 answer that could not be read is
-    a malformed entry, and the build goes on.
+    A field the answer leaves empty changes nothing, so a later answer never erases an earlier
+    one. An answer for a record no search run loaded is ignored.
+    """
+    record_id = f"scopus:2-s2.0-{identifier}"
+    if record_id not in acc.seen_record_ids:
+        return
+    cands = _rdf_cands(parse_rdf(data, f"2-s2.0-{identifier}"), f"{relative_file}#{identifier}")
+    if "affiliations" in cands:
+        acc.cascade_affiliations.setdefault(record_id, {})[3] = cands.pop("affiliations")
+    acc.rdf_fields.setdefault(record_id, {}).update(cands)
+
+
+def _accumulate_rdf_keywords(acc: _Accumulator) -> None:
+    """Write the winning RDF author keywords, before topics so a Scopus ``term_raw`` wins."""
+    for record_id in sorted(acc.rdf_fields):
+        cand = acc.rdf_fields[record_id].get("keywords")
+        for raw in cand.value if cand else ():
+            _accumulate_keyword(acc, record_id=record_id, raw_term=raw, kind="author")
+
+
+def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRunManifest) -> None:
+    """Check one sealed RDF cascade run against its bytes and fold its values (#490 Decision 17).
+
+    A 200 answer that could not be read is a malformed entry, and the build goes on.
 
     Raises:
         StoreError: On altered bytes, or outcomes that disagree with the stored bytes.
@@ -2436,6 +2500,9 @@ def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRun
             logger.warning(
                 "store.load.cascade_body_malformed", run_id=manifest.run_id, file=request.file
             )
+        elif expected[0].outcome == "value":
+            relative_file = f"{SCOPUS_CASCADE_DIRNAME}/{manifest.run_id}/{request.file}"
+            _fold_rdf_answer(acc, relative_file, request.identifiers[0], data)
 
 
 def _load_cascade_run(acc: _Accumulator, run_dir: Path, index: _OpenAlexIndex) -> None:
@@ -2965,12 +3032,24 @@ class _Conflict:
 _Chosen = dict[tuple[str, str], _Cand]
 
 
+def _scopus_cand(
+    field_name: str,
+    level1: dict[str, _Cand],
+    cascade: dict[int, _Cand],
+    rdf: dict[str, _Cand],
+) -> _Cand | None:
+    """The Scopus candidate of one field: level 1, else the search (2) or RDF (3) one."""
+    if field_name == "affiliations":
+        return level1.get(field_name) or cascade.get(2) or cascade.get(3)
+    return level1.get(field_name) or rdf.get(field_name)
+
+
 def _merge_fields(acc: _Accumulator) -> tuple[_Chosen, dict[tuple[str, str], _Conflict]]:
     """Choose each record's candidate per field and list the conflicts (ADR 0041 Decision 2).
 
     The first Scopus level (1, 2, 3) with a value supplies the field and is never replaced by
     OpenAlex here. OpenAlex fills a field no Scopus level supplied. Keywords take level 1, else
-    level 4, and never conflict. Nothing here reads the clock or the order of a directory.
+    3, else 4, and never conflict. Nothing here reads the clock or the order of a directory.
     """
     chosen: _Chosen = {}
     conflicts: dict[tuple[str, str], _Conflict] = {}
@@ -2978,21 +3057,37 @@ def _merge_fields(acc: _Accumulator) -> tuple[_Chosen, dict[tuple[str, str], _Co
         record_id = row[0]
         level1 = acc.level1.get(record_id, {})
         cascade = acc.cascade_affiliations.get(record_id, {})
+        rdf = acc.rdf_fields.get(record_id, {})
         openalex = acc.openalex_fields.get(record_id, {})
         for field_name in _FIELDS:
             other = openalex.get(field_name)
-            if field_name == "keywords":
-                pick = level1.get(field_name) or other
-            else:
-                scopus = level1.get(field_name) or (
-                    (cascade.get(2) or cascade.get(3)) if field_name == "affiliations" else None
-                )
-                pick = scopus or other
-                if scopus is not None and other is not None and _differs(field_name, scopus, other):
-                    conflicts[(record_id, field_name)] = _Conflict(scopus, other)
+            scopus = _scopus_cand(field_name, level1, cascade, rdf)
+            pick = scopus or other
+            if (
+                field_name in _CONFLICT_FIELDS
+                and scopus is not None
+                and other is not None
+                and _differs(field_name, scopus, other)
+            ):
+                conflicts[(record_id, field_name)] = _Conflict(scopus, other)
             if pick is not None:
                 chosen[(record_id, field_name)] = pick
     return chosen, conflicts
+
+
+def _rows_exist(field_name: str, cand: _Cand) -> bool:
+    """Whether the rows of a kept value exist before ``_materialise`` runs.
+
+    Level-1 rows were written when the search run was read; keyword rows come from the RDF and
+    topic passes.
+    """
+    return cand.source == "scopus-complete" or field_name == "keywords"
+
+
+def _author_id(cand: _Cand, position: int) -> str:
+    """The Scopus author id at ``position`` (1-based), else ``<id_prefix>:<position>``."""
+    scopus_id = cand.ids[position - 1] if position <= len(cand.ids) else None
+    return scopus_id or f"{cand.id_prefix}:{position}"
 
 
 def _materialise(acc: _Accumulator, chosen: _Chosen) -> None:
@@ -3016,8 +3111,8 @@ def _materialise(acc: _Accumulator, chosen: _Chosen) -> None:
                 cells += ["unavailable", 0, "unavailable", None]
                 continue
             cells += [cand.source, cand.level, "value", cand.ref]
-            if cand.source in ("scopus-complete", _openalex.KEYWORD_KIND):
-                continue  # rows already exist (level 1), or come from the topic pass
+            if _rows_exist(field_name, cand):
+                continue
             if field_name == "abstract":
                 cells[4] = cand.value
             elif field_name == "authors":
@@ -3037,7 +3132,7 @@ def _materialise(acc: _Accumulator, chosen: _Chosen) -> None:
         ]
     for record_id, cand in new_people:
         for position, (surname, given) in enumerate(cand.people, start=1):
-            author_id = f"{cand.id_prefix}:{position}"
+            author_id = _author_id(cand, position)
             acc.authors.setdefault(author_id, (author_id, surname, given))
             acc.record_authors.append((record_id, author_id, position))
     for record_id, cand in new_institutions:
@@ -3952,13 +4047,16 @@ def build_store_cancellable(
             safe_point("openalex_runs")
             for openalex_run_dir in _sealed_openalex_run_dirs(project.raw_dir):
                 _load_openalex_run(accumulator, openalex_run_dir, openalex_index)
-            _finalise_openalex_topics(accumulator)
-            # Scopus cascade runs (ADR 0041 Decision 6): affiliations for levels 2 and 3.
+            # Scopus cascade runs (ADR 0041 Decision 6): affiliations for levels 2 and 3, and the
+            # authors and author keywords of RDF runs. Before the topics, so that an RDF keyword
+            # keeps its `term_raw` over a topic with the same normalised term.
             cascade_run_dirs = _sealed_cascade_run_dirs(project.raw_dir)
             safe_point("cascade_runs", 0, len(cascade_run_dirs))
             for done, cascade_run_dir in enumerate(cascade_run_dirs, start=1):
                 _load_cascade_run(accumulator, cascade_run_dir, openalex_index)
                 safe_point("cascade_runs", done, len(cascade_run_dirs))
+            _accumulate_rdf_keywords(accumulator)
+            _finalise_openalex_topics(accumulator)
             if accumulator.unmatched_openalex_identifiers:
                 logger.warning(
                     "store.load.unmatched_openalex_identifiers",

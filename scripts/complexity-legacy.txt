@@ -68,7 +68,6 @@ src/prismabib/store/load.py _load_openalex_run 1 14
 src/prismabib/store/load.py _load_openalex_search_run 1 20
 src/prismabib/store/load.py _load_run 1 17
 src/prismabib/store/load.py _materialise 1 27
-src/prismabib/store/load.py _merge_fields 1 13
 src/prismabib/store/load.py _openalex_cands 1 16
 src/prismabib/store/load.py _typed_candidate 1 18
 src/prismabib/store/load.py build_store_cancellable 1 28

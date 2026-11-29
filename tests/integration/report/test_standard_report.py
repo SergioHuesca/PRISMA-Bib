@@ -17,8 +17,14 @@ from prismabib.errors import StoreError
 from prismabib.project import Project
 from prismabib.report.fill import fill_manuscript
 from prismabib.report.numbers import numbers_map
+from prismabib.store.db import connect
 from prismabib.store.load import build_store
-from tests.store_helpers import make_entry, scopus_affiliation, write_sealed_run
+from tests.store_helpers import (
+    make_entry,
+    scopus_affiliation,
+    write_sealed_rdf_run,
+    write_sealed_run,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -154,3 +160,79 @@ def test_fill__manuscript_that_does_not_cite_the_standard_keys__still_fills() ->
     """Fails if the new keys were not under the optional ``methods.`` prefix."""
     numbers = {"corpus.size": 3, VIEW_KEY: "a sentence", FOUND_KEY: "another"}
     assert fill_manuscript("{{corpus.size}} records", numbers) == "3 records"
+
+
+_RDF_BODY = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "scopus_rdf"
+    / "abstract_meta_no_doi_two_authors_two_affiliations_keywords.rdf"
+).read_bytes()
+EID_A, EID_B = "202601011", "202601031"  # the bare ids `_run` gives the records of RUN_A, RUN_B
+CASCADE_1, CASCADE_2 = "20260110T000000Z-dddddddd", "20260111T000000Z-eeeeeeee"
+NO_COUNTRY = "without a country"
+
+
+def _rdf_body(eid: str) -> bytes:
+    return _RDF_BODY.replace(b"9000000001", eid.encode())
+
+
+def _two_records(tmp_path: Path) -> Project:
+    project = _standard_project(tmp_path)
+    _run(project, RUN_A, "q one")
+    _run(project, RUN_B, "q two")
+    return project
+
+
+def test_numbers__before_any_cascade__counts_zero_and_states_the_country_limit(
+    tmp_path: Path,
+) -> None:
+    """Fails if the count needs a cascade to have run, or the limit is left out (#490 D31)."""
+    found = _numbers(_two_records(tmp_path))[FOUND_KEY]
+    assert "0 records were completed by Abstract Retrieval META (RDF)" in found
+    assert NO_COUNTRY in found and "country analyses" in found
+
+
+def test_numbers__after_a_cascade__counts_only_records_with_a_value_answer(
+    tmp_path: Path,
+) -> None:
+    """Fails if a 404 answer, or a second answer for one record, is counted as completed."""
+    project = _two_records(tmp_path)
+    write_sealed_rdf_run(
+        project.raw_dir, CASCADE_1, [(EID_A, 200, _rdf_body(EID_A)), (EID_B, 404, b"")]
+    )
+    write_sealed_rdf_run(project.raw_dir, CASCADE_2, [(EID_A, 200, _rdf_body(EID_A))])
+    numbers = _numbers(project)
+    assert "1 record was completed by Abstract Retrieval META (RDF)" in numbers[FOUND_KEY]
+    cascade = numbers["methods.cascade_sentence"]
+    assert "Author lists were taken from Scopus RDF for 1 records" in cascade
+    assert "Keywords were taken from Scopus RDF for 1 records" in cascade
+    assert "Affiliations were taken from the Scopus search for 2 records" in cascade
+    assert "COMPLETE" not in cascade
+
+
+def test_build__before_and_after_a_cascade__store_numbers_and_methods_move_together(
+    tmp_path: Path,
+) -> None:
+    """Fails if any one of the store, the counts or the sentence ignores the RDF answers."""
+    project = _two_records(tmp_path)
+    before = _numbers(project)
+    assert before["methods.cascade.authors.unavailable"] == 2
+    assert before["methods.cascade.authors.level3"] == 0
+    write_sealed_rdf_run(project.raw_dir, CASCADE_1, [(EID_A, 200, _rdf_body(EID_A))])
+    after = _numbers(project)
+    assert after["methods.cascade.authors.unavailable"] == 1
+    assert after["methods.cascade.authors.level3"] == 1
+    assert after["methods.cascade.keywords.level3"] == 1
+    assert "1 record was completed" in after[FOUND_KEY]
+    connection = connect(project, read_only=True)
+    try:
+        rows = connection.execute(
+            "SELECT record_id, authors_source FROM records ORDER BY record_id"
+        ).fetchall()
+    finally:
+        connection.close()
+    assert rows == [
+        (f"scopus:2-s2.0-{EID_A}", "scopus-meta"),
+        (f"scopus:2-s2.0-{EID_B}", "unavailable"),
+    ]
