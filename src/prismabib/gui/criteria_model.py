@@ -11,7 +11,7 @@ from typing import Final
 from pydantic import ValidationError as PydanticValidationError
 
 from prismabib.errors import ValidationError
-from prismabib.gui.query_form_model import ENRICHMENT_REASON
+from prismabib.gui.query_form_model import ENRICHMENT_REASON, STANDARD_SUBJECT_REASON
 from prismabib.project import Criteria, Project
 from prismabib.search_view import sealed_views, table_view
 
@@ -28,10 +28,6 @@ FIELDS: Final = (
     "manual_fulltext.exclude_reason_codes",
 )
 LIST_FIELDS: Final = FIELDS[3:]
-STANDARD_SUBJECT_REASON: Final = (
-    "In a STANDARD project the subject areas come from the cascade, which needs a sealed "
-    "search. Seal a search first, then set them here."
-)
 
 
 class CriteriaFormError(ValidationError):

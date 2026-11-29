@@ -120,3 +120,12 @@ def _sha(text: str) -> str:
 def test_templates__non_openalex_modes__are_byte_identical_to_main(mode: str | None) -> None:
     assert _sha(_default_criteria_yaml(mode)) == _PINS["criteria"]
     assert _sha(_default_project_toml("s", "t", mode)) == _PINS[mode]
+
+
+def test_templates__standard_view__changes_only_the_subject_note() -> None:
+    standard = _default_criteria_yaml("scopus+openalex", "STANDARD")
+    complete = _default_criteria_yaml("scopus+openalex")
+    assert "prismabib cascade" in standard
+    assert "NOT YET ENFORCEABLE" not in standard
+    assert complete == _default_criteria_yaml("scopus+openalex", "COMPLETE")
+    assert standard.split("\nsubject_areas:")[1:] == complete.split("\nsubject_areas:")[1:]

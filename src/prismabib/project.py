@@ -311,7 +311,22 @@ _CRITERIA_NOTES_OPENALEX = {
 }
 
 
-def _default_criteria_yaml(source_mode: SourceMode | None = None) -> str:
+#: The subject-area note of a STANDARD project; COMPLETE and OpenAlex projects keep their own.
+_STANDARD_SUBJECT_NOTE = """\
+# Scopus ASJC subject-area groupings, as four-letter codes: COMP, ENGI, MATH,
+# MEDI, MULT, ... An unknown code is refused rather than silently matching
+# nothing.
+#
+# In a STANDARD project the subject areas come from `prismabib cascade` (Scopus
+# RDF), not from the search. Setting this is REFUSED until every record has an
+# answer, so that no diagram can claim a filter that ran on only part of the
+# records. Run the cascade to completion, then rebuild.
+"""
+
+
+def _default_criteria_yaml(
+    source_mode: SourceMode | None = None, view: SearchView | None = None
+) -> str:
     """Render the default ``criteria.yaml`` content written by :meth:`Project.init`.
 
     Returns:
@@ -321,6 +336,8 @@ def _default_criteria_yaml(source_mode: SourceMode | None = None) -> str:
         freshly-initialised project.
     """
     notes = _CRITERIA_NOTES_OPENALEX if source_mode == "openalex" else _CRITERIA_NOTES_SCOPUS
+    if view == "STANDARD":
+        notes = {**notes, "subject_note": _STANDARD_SUBJECT_NOTE}
     return _DEFAULT_CRITERIA_YAML.format(year=datetime.now(UTC).year, **notes)
 
 
@@ -586,7 +603,9 @@ class Project:
 
         criteria_yaml_path = project_root / "criteria.yaml"
         if not criteria_yaml_path.exists():
-            criteria_yaml_path.write_text(_default_criteria_yaml(source_mode), encoding="utf-8")
+            criteria_yaml_path.write_text(
+                _default_criteria_yaml(source_mode, search_view), encoding="utf-8"
+            )
 
         decisions_jsonl_path = project_root / "decisions" / "decisions.jsonl"
         decisions_jsonl_path.touch(exist_ok=True)

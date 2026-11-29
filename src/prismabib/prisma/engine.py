@@ -616,9 +616,10 @@ def _refuse_unenforceable_subject_filter(
     that never ran. The numbers look entirely plausible, which is precisely
     what makes it dangerous (BUILD_PLAN §1.4).
 
-    That is not hypothetical for Scopus. The Search API's ``view=COMPLETE``
-    -- the only call this project makes -- does not return subject-area
-    codes, so a corpus captured from it has none for any record. The filter
+    That is not hypothetical for Scopus. Neither Search view -- ``view=COMPLETE``
+    in a COMPLETE project, ``view=STANDARD`` in a STANDARD one -- returns
+    subject-area codes, so a corpus captured from either has none for any
+    record. A STANDARD project gets them from the cascade instead. The filter
     does work when the data is present (a Layer 0 entry carrying a
     ``subject-area`` array loads normally), so this refuses on the evidence
     rather than on the source: empty restriction, or no data at all for the
@@ -713,15 +714,16 @@ def _incomplete_coverage_error(
         # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
         return ConfigError(
             f"{criteria_path} restricts subject_areas to {restricted_to!r}, but "
-            f"{len(unenriched)} of the {len(attributes)} records in this corpus have no answer "
+            f"{len(unenriched)} of the {len(attributes)} records have no answer "
             f"from Scopus about their subject areas yet (e.g. {shown}).\n\n"
             "A record with no subject-area data passes this filter, so the restriction would "
             "apply to only part of the corpus while the PRISMA diagram reported a single "
             "'excluded by subject area' count.\n\n"
             "Run `prismabib cascade` to completion (it is resumable and does not ask again "
             "about records already answered), then rebuild. Records Scopus does not have (404) "
-            "or refuses (403) count as answered; a malformed answer does not, and is asked "
-            "again on the next run."
+            "or refuses (403) count as answered, except the 404s retracted by the 404 stop "
+            "(ten in a row before any record is answered), which are asked again; a malformed "
+            "answer does not count either, and is asked again on the next run."
         )
         # pragma: no mutate end
     # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
@@ -756,7 +758,7 @@ def _unrecognised_codes_error(
         # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
         return ConfigError(
             f"{criteria_path} restricts subject_areas to {restricted_to!r}, but not one of the "
-            f"{total} records in this corpus carries subject-area data this build recognises, "
+            f"{total} records carries subject-area data this build recognises, "
             "so the restriction would match every record and exclude nothing.\n\n"
             "Run `prismabib cascade` to completion, then rebuild: Scopus supplies the subject "
             "areas of a STANDARD project through it. If it has been run, Scopus assigned none "

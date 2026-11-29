@@ -5,6 +5,10 @@ drives :class:`~prismabib.sources.scopus.ScopusClient` end to end for one
 Boolean query and writes ``raw/<run_id>/page-0000.jsonl``,
 ``page-0001.jsonl``, ... plus ``raw/<run_id>/manifest.json`` (S02-AC1).
 
+This module is the COMPLETE search, by cursor. A STANDARD project's search is sent
+to :func:`prismabib.capture.search_standard.capture_standard_search` (offset paging, no
+cursor); the sealing rules below hold for both.
+
 **How "persisted verbatim before parsing" (§2.2 line 102) is actually
 satisfied.** :meth:`ScopusClient.search` already returns *parsed* Python
 dicts -- it never hands this module raw bytes. Verbatim, pre-parse
@@ -508,7 +512,8 @@ def capture_search(
     """Run (or resume) one Scopus acquisition and seal it into a Layer 0 run directory.
 
     Fetches every page of ``query`` via :class:`~prismabib.sources.scopus.ScopusClient`
-    (always ``view=COMPLETE``, per BUILD_PLAN line 763 -- never silently lowered),
+    (``view=COMPLETE`` in a COMPLETE project, per BUILD_PLAN line 763 -- never silently
+    lowered; a STANDARD project is sent to the offset reader instead),
     writing each as ``raw/<run_id>/page-NNNN.jsonl`` and finishing with
     ``raw/<run_id>/manifest.json`` (S02-AC1). See the module docstring for
     exactly how verbatim pre-parse persistence, sealing, and resumption fit
@@ -546,8 +551,8 @@ def capture_search(
             ``total_results`` could ever be determined.
         AuthError: On HTTP 401 from Scopus; never retried.
         EntitlementError: On HTTP 403 for ``view=COMPLETE``; never retried,
-            never silently lowered to ``STANDARD`` (BUILD_PLAN §5 risk 1).
-            No field-level fallback is implemented in this release.
+            never silently lowered to ``STANDARD`` (BUILD_PLAN §5 risk 1); a project
+            gets ``STANDARD`` only by choosing it. No field-level fallback is implemented.
         CaptureCancelledError: If ``cancel`` was set; the run is resumable.
         QuotaExceededError: On HTTP 429 indicating the weekly quota is
             exhausted.

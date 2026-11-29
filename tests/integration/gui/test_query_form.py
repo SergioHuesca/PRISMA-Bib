@@ -13,7 +13,7 @@ import panel as pn
 from prismabib.gui import service
 from prismabib.gui.new_project import build_stepper
 from prismabib.gui.query_form import build_query_form
-from prismabib.gui.query_form_model import ENRICHMENT_REASON
+from prismabib.gui.query_form_model import ENRICHMENT_REASON, STANDARD_SUBJECT_REASON
 from prismabib.project import Project
 from prismabib.user_settings import USER_FILE_OVERRIDE_VAR
 from tests.integration.gui.helpers import text as _text
@@ -125,3 +125,20 @@ def test_stepper__query_step__builds_the_form(tmp_path: Path) -> None:
     stepper = build_stepper(project)
     next(b for b in stepper.select(pn.widgets.Button) if b.name.startswith("Query")).clicks += 1
     assert any(w.name == "Save query" for w in stepper.select(pn.widgets.Button))
+
+
+def test_form__standard_project__shows_the_cascade_reason_not_the_enrichment_one(
+    tmp_path: Path,
+) -> None:
+    """Fails if a STANDARD project's Query form tells the user to Enrich."""
+    project = service.create_project(
+        "std",
+        title="Demo",
+        root=tmp_path,
+        source_mode="scopus+openalex",
+        reviewer="A",
+        search_view="STANDARD",
+    )
+    text = _text(build_query_form(project))
+    assert STANDARD_SUBJECT_REASON in text
+    assert ENRICHMENT_REASON not in text

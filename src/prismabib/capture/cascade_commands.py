@@ -561,8 +561,8 @@ def cascade(
 ) -> None:
     """Fill missing fields: Scopus STANDARD, Scopus META, then OpenAlex.
 
-    Levels 2 and 3 run only with --opt-in and --scopus-budget. Identifiers already
-    answered by a sealed earlier run are not asked again. An unsealed Scopus run is not
+    In a COMPLETE project, levels 2 and 3 run only with --opt-in and --scopus-budget.
+    Identifiers already answered by a sealed earlier run are not asked again. An unsealed Scopus run is not
     resumed; OpenAlex resumes a refusal-free unsealed run with an identical plan.
 
     In a STANDARD project the cascade needs no flag: it asks Scopus Abstract Retrieval for

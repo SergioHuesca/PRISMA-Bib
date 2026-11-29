@@ -55,8 +55,8 @@ class RunManifest(BaseModel):
         endpoint: The API endpoint queried, e.g.
             ``ScopusClient.SEARCH_ENDPOINT``.
         query: The exact Boolean query string used.
-        view: The Scopus response view used (must be ``"COMPLETE"`` for a
-            real acquisition; see BUILD_PLAN §5 risk 1).
+        view: The Scopus response view used: ``"COMPLETE"``, or ``"STANDARD"`` in a
+            STANDARD project (see BUILD_PLAN §5 risk 1 and ADR 0047).
         total_results: The server-reported total match count
             (``opensearch:totalResults`` on the first page). The **only**
             sanctioned source of the PRISMA "records identified" number.

@@ -2,12 +2,13 @@
 
 Implements every row of the "Scopus specifics" table (lines 758-768):
 
-- ``GET https://api.elsevier.com/content/search/scopus``, always with
-  ``view=COMPLETE`` -- never falls back to ``STANDARD`` on a 403; see
-  :meth:`ScopusClient.search` and BUILD_PLAN §5 risk 1.
-- Cursor pagination (``cursor=*``, then the response's own next cursor)
-  from the very first page, not ``start``/``count``, so results are never
-  capped at 5,000.
+- ``GET https://api.elsevier.com/content/search/scopus``, with
+  ``view=COMPLETE`` in a COMPLETE project -- never falls back to ``STANDARD`` on a 403;
+  see :meth:`ScopusClient.search` and BUILD_PLAN §5 risk 1. A STANDARD project reads
+  its search with ``view=STANDARD`` through :meth:`ScopusClient.search_page` instead (ADR 0047).
+- In a COMPLETE project, cursor pagination (``cursor=*``, then the response's own
+  next cursor) from the very first page, not ``start``/``count``, so results are
+  never capped at 5,000. A STANDARD search pages by offset, never with a cursor.
 - ``count=25``.
 - A header-aware, hard-capped :class:`~prismabib.sources.ratelimit.RateLimiter`
   consulted before every request.
@@ -581,7 +582,9 @@ class ScopusClient:
     def search(
         self, query: str, *, view: str = "COMPLETE", start_cursor: str = "*"
     ) -> Iterator[JsonDict]:
-        """Iterate every page of a Scopus Search API query, via cursor pagination.
+        """Iterate every page of a COMPLETE project's Scopus Search query, by cursor.
+
+        A STANDARD project's search does not use this method; see :meth:`search_page`.
 
         Starts at ``cursor=*`` and follows each page's own next cursor
         (BUILD_PLAN line 764), never ``start``/``count`` (which caps at

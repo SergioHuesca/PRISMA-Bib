@@ -68,8 +68,9 @@ object") a genuine provenance guarantee rather than a vacuously true one
 changed to this from an earlier one-line-per-page encoding).
 
 **Deliberate scope: what this loader parses from the Scopus wire format.**
-The Search API's ``view=COMPLETE`` response (the only view prismabib ever
-requests for a search, BUILD_PLAN §5 risk 1) does not carry Scopus
+The Search API's ``view=COMPLETE`` response (the view a COMPLETE project
+requests for a search, BUILD_PLAN §5 risk 1; a STANDARD project's ``view=STANDARD``
+entries carry neither authors' keywords nor subject areas either) does not carry Scopus
 subject-area codes or indexed (non-author) keyword terms -- those live in
 the separate Abstract Retrieval API. ``index_keywords`` is therefore always
 ``[]`` for every record this loader produces (Stage 2 never calls that API),

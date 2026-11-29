@@ -83,7 +83,7 @@ def build_query_form(project: Project, session: service.Session | None = None) -
             )
         )
     if scopus:
-        errors["subject_areas"].object = model.ENRICHMENT_REASON
+        errors["subject_areas"].object = model.subject_areas_reason(project)
     if lock:
         notes.append(pn.pane.Markdown(f"**Read-only.** {lock}"))
         for widget in (terms, compound, first, last, subjects, save):
@@ -96,7 +96,7 @@ def build_query_form(project: Project, session: service.Session | None = None) -
         for pane in errors.values():
             pane.object = ""
         if scopus:
-            errors["subject_areas"].object = model.ENRICHMENT_REASON
+            errors["subject_areas"].object = model.subject_areas_reason(project)
         status.object = ""
         form = model.QueryInputs(
             terms=list(terms.value),
