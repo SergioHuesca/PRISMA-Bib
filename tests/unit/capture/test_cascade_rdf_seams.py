@@ -273,6 +273,9 @@ def _acc() -> Any:
         seen_record_ids={f"scopus:2-s2.0-{_ID}"},
         cascade_affiliations={},
         rdf_fields={},
+        record_subject_area_coverage=[],
+        abstract_subject_areas={},
+        unmatched_abstract_record_ids=set(),
     )
 
 

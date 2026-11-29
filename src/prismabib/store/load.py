@@ -1906,6 +1906,22 @@ def _load_abstract_run(acc: _Accumulator, run_dir: Path) -> None:
             continue
         observed[unavailable.record_id] = (unavailable.reason, frozenset())
 
+    _record_subject_observations(acc, manifest.run_id, observed)
+
+
+_SUBJECT_SUCCESS: Final = ("assigned", "none_assigned")
+
+
+def _record_subject_observations(
+    acc: _Accumulator, run_id: str, observed: Mapping[str, tuple[str, frozenset[str]]]
+) -> None:
+    """Write one run's coverage rows and make its successful answers the current winners.
+
+    Args:
+        acc: The accumulator.
+        run_id: The abstract run or RDF cascade run the answers belong to.
+        observed: record_id -> (coverage status, ASJC codes), one answer per record.
+    """
     for record_id, (status, codes) in observed.items():
         if record_id not in acc.seen_record_ids:
             # Described by this abstract run, but no search run ever loaded it
@@ -1913,8 +1929,8 @@ def _load_abstract_run(acc: _Accumulator, run_dir: Path) -> None:
             # to. Counted, not silently dropped (BUILD_PLAN §5 risk 8).
             acc.unmatched_abstract_record_ids.add(record_id)
             continue
-        acc.record_subject_area_coverage.append((record_id, manifest.run_id, status))
-        if status in ("assigned", "none_assigned"):
+        acc.record_subject_area_coverage.append((record_id, run_id, status))
+        if status in _SUBJECT_SUCCESS:
             # A "not_found"/"not_entitled" run observed no new data about this
             # record's subject areas and must not erase an earlier run's real
             # observation, so only the two successful statuses reach here.
@@ -2476,14 +2492,46 @@ def _accumulate_rdf_keywords(acc: _Accumulator) -> None:
             _accumulate_keyword(acc, record_id=record_id, raw_term=raw, kind="author")
 
 
+def _rdf_subject_answer(request: CascadeRequest, data: bytes) -> tuple[str, frozenset[str]] | None:
+    """The coverage status and ASJC codes of one RDF answer, or ``None`` when it writes no row.
+
+    A malformed answer is not covered. A 404 retracted by the 404 stop is stored as ``refused``
+    with status 404: it was not answered either (#490 Decisions 24, 25 and 27).
+    """
+    outcome = request.outcomes[0].outcome
+    if outcome == "malformed" or (outcome == "refused" and request.http_status == 404):
+        return None
+    if outcome == "refused":
+        return "not_entitled", frozenset()
+    if outcome == "not_found":
+        return "not_found", frozenset()
+    codes = frozenset(
+        filter(None, parse_rdf(data, f"2-s2.0-{request.identifiers[0]}").subject_codes)
+    )
+    return ("assigned" if codes else "none_assigned"), codes
+
+
+def _note_subject_answer(
+    observed: dict[str, tuple[str, frozenset[str]]],
+    record_id: str,
+    answer: tuple[str, frozenset[str]],
+) -> None:
+    """Keep one answer per record in a run: a success is never replaced by a refusal."""
+    held = observed.get(record_id)
+    if held is None or held[0] not in _SUBJECT_SUCCESS or answer[0] in _SUBJECT_SUCCESS:
+        observed[record_id] = answer
+
+
 def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRunManifest) -> None:
     """Check one sealed RDF cascade run against its bytes and fold its values (#490 Decision 17).
 
-    A 200 answer that could not be read is a malformed entry, and the build goes on.
+    A 200 answer that could not be read is a malformed entry, and the build goes on. Each answer
+    for a loaded record also writes its subject-area coverage row (#490 Decision 27).
 
     Raises:
         StoreError: On altered bytes, or outcomes that disagree with the stored bytes.
     """
+    observed: dict[str, tuple[str, frozenset[str]]] = {}
     for request in manifest.requests:
         data = _verified_cascade_bytes(run_dir, manifest, request)
         expected = rdf_outcomes(request.identifiers[0], request.http_status, data)
@@ -2503,6 +2551,11 @@ def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRun
         elif expected[0].outcome == "value":
             relative_file = f"{SCOPUS_CASCADE_DIRNAME}/{manifest.run_id}/{request.file}"
             _fold_rdf_answer(acc, relative_file, request.identifiers[0], data)
+        record_id = f"scopus:2-s2.0-{request.identifiers[0]}"
+        answer = _rdf_subject_answer(request, data)
+        if answer is not None and record_id in acc.seen_record_ids:
+            _note_subject_answer(observed, record_id, answer)
+    _record_subject_observations(acc, manifest.run_id, observed)
 
 
 def _load_cascade_run(acc: _Accumulator, run_dir: Path, index: _OpenAlexIndex) -> None:
@@ -4039,7 +4092,6 @@ def build_store_cancellable(
             safe_point("abstract_runs")
             for abstract_run_dir in _sealed_abstract_run_dirs(project.raw_dir):
                 _load_abstract_run(accumulator, abstract_run_dir)
-            _finalise_subject_areas(accumulator)
             # OpenAlex runs (ADR 0031), after the search runs for the same
             # reason as abstract runs; topics are accumulated last so Scopus
             # keywords keep their `term_raw` (ADR 0030 Decision 3).
@@ -4055,6 +4107,8 @@ def build_store_cancellable(
             for done, cascade_run_dir in enumerate(cascade_run_dirs, start=1):
                 _load_cascade_run(accumulator, cascade_run_dir, openalex_index)
                 safe_point("cascade_runs", done, len(cascade_run_dirs))
+            # After the cascade runs: an RDF run answers subject areas too (#490 Decision 27).
+            _finalise_subject_areas(accumulator)
             _accumulate_rdf_keywords(accumulator)
             _finalise_openalex_topics(accumulator)
             if accumulator.unmatched_openalex_identifiers:
