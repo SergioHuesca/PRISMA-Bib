@@ -358,6 +358,7 @@ NON_SCREEN_MODULES = {
     "openalex_capture_layer",
     "path_limit",
     "process_id",
+    "cascade_model",
     "query_form_model",
     "screening_layer",
     "server",
