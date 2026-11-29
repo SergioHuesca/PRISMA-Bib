@@ -11,6 +11,7 @@ from prismabib.gui import capture_layer as cl
 from prismabib.gui import openalex_capture_layer as oal
 from prismabib.gui import palette, service
 from prismabib.gui.size_check import build_size_check
+from prismabib.gui.size_check_model import beyond_text
 from prismabib.project import Project
 
 CAPTURE_POLL_MS = 1000
@@ -25,7 +26,7 @@ def build_capture(
     """
     openalex = project.source_mode == "openalex"
     status_of = oal.openalex_status if openalex else cl.capture_status
-    texts = oal.STATE_TEXT if openalex else cl.STATE_TEXT
+    texts = oal.STATE_TEXT if openalex else cl.state_texts(project)
     budget = pn.widgets.IntInput(
         stylesheets=[palette.FIELD_CSS],
         name="Page budget (pages of 100 works)",
@@ -59,7 +60,7 @@ def build_capture(
         if s.pages_done or s.records_seen:
             of = f" of {s.total_results:,}" if s.total_results is not None else ""
             text += f"\n\nPages done: {s.pages_done}. Records seen: {s.records_seen:,}{of}."
-        state.object = text
+        state.object = f"{text}\n\n{beyond_text(s.standard_total)}".strip()
         if s.message:
             message.object = f"**{s.message}**"
         bar.visible = active

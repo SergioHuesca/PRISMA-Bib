@@ -286,10 +286,19 @@ class _Reader:
             )
         return page
 
+    def progress_event(
+        self, event: Literal["started", "resumed", "page", "sealed"], pages: int, entries: int
+    ) -> CaptureProgress:
+        """A report with the distinct records the run holds (the parts are disjoint years)."""
+        distinct = sum(len(seen) for seen in self.seen)
+        return CaptureProgress(
+            event, self.run_id, pages, entries, self.plan.total, standard=True, distinct=distinct
+        )
+
     def read_all(self) -> None:
         event: Literal["started", "resumed"] = "resumed" if self.resumed else "started"
         pages = len(self.state.pages)
-        self.notify(CaptureProgress(event, self.run_id, pages, 0, self.plan.total, standard=True))
+        self.notify(self.progress_event(event, pages, 0))
         for index, part in enumerate(self.plan.parts):
             progress = self.state.progress[index]
             read_part(
@@ -344,11 +353,7 @@ class _Reader:
             result_count=_entry_count(page),
             total_results=self.plan.total,
         )
-        self.notify(
-            CaptureProgress(
-                "page", self.run_id, pages, self.entries_read, self.plan.total, standard=True
-            )
-        )
+        self.notify(self.progress_event("page", pages, self.entries_read))
 
     def _check_surplus(self, index: int) -> None:
         part = self.plan.parts[index]
@@ -451,11 +456,7 @@ class _Reader:
         )
         (self.run_dir / "cursor.json").unlink(missing_ok=True)
         logger.info("capture.run_sealed", run_id=self.run_id, total_results=self.plan.total)
-        self.notify(
-            CaptureProgress(
-                "sealed", self.run_id, len(files), self.entries_read, self.plan.total, standard=True
-            )
-        )
+        self.notify(self.progress_event("sealed", len(files), self.entries_read))
         return manifest
 
 

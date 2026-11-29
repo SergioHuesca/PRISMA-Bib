@@ -35,6 +35,8 @@ import yaml
 from pydantic import ValidationError as PydanticValidationError
 
 from prismabib.capture.layout import NON_RUN_DIRNAMES, OPENALEX_SEARCH_DIRNAME, is_sealed
+from prismabib.capture.search_cap import SearchStoppedError
+from prismabib.capture.search_standard import IncompleteSearchError, RunDiscardedError
 from prismabib.errors import (
     AuthError,
     CaptureCancelledError,
@@ -722,8 +724,18 @@ def shows_library_message(exc: BaseException) -> bool:
     return any(getattr(exc, flag, False) for flag in _LIBRARY_MESSAGE_FLAGS)
 
 
+#: Stops of a STANDARD search whose message says what was kept and what to do; no generic advice.
+_SEARCH_STOPS = (IncompleteSearchError, RunDiscardedError, SearchStoppedError)
+
+
 def translate(exc: BaseException) -> UserMessage:
     """Turn any exception into a sentence and the next step; never a traceback."""
+    if isinstance(exc, _SEARCH_STOPS):
+        return UserMessage(_classify(exc), str(exc), "")
+    return _translate_other(exc)
+
+
+def _translate_other(exc: BaseException) -> UserMessage:
     kind = _classify(exc)
     sentence = SENTENCES[kind] or str(exc)
     if shows_library_message(exc):

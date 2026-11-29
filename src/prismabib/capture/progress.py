@@ -26,6 +26,9 @@ class CaptureProgress:
     total_results: int | None
     #: A STANDARD search (#496): read by offset, no cursor is saved, so the words differ.
     standard: bool = False
+    #: A STANDARD search (#501): the distinct records the run holds, repeats and earlier calls
+    #: included (``records_seen`` counts the entries of this call, a repeated one twice).
+    distinct: int = 0
 
 
 @dataclass(frozen=True)
