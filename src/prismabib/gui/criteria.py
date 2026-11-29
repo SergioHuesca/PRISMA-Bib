@@ -6,7 +6,6 @@ import panel as pn  # widget layer only
 
 from prismabib.gui import criteria_model as cm
 from prismabib.gui import palette, service
-from prismabib.gui.query_form_model import ENRICHMENT_REASON
 from prismabib.project import Project
 
 _LABELS = {
@@ -46,8 +45,9 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
     rows: list[pn.viewable.Viewable] = [title]
     if lock:
         rows.append(pn.pane.Markdown(f"**Read-only.** {lock}"))
-    # As on the Query screen, Scopus modes leave Subject areas out; the file's value is kept on save.
-    notes = {"subject_areas": ENRICHMENT_REASON} if project.source_mode != "openalex" else {}
+    # A locked Subject areas field keeps the file's value on save (see `subject_areas_note`).
+    reason = cm.subject_areas_note(project)
+    notes = {"subject_areas": reason} if reason else {}
     for key in cm.FIELDS:
         cls = pn.widgets.TextAreaInput if key in cm.LIST_FIELDS else pn.widgets.TextInput
         widgets[key] = cls(

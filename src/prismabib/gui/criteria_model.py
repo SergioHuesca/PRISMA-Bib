@@ -11,7 +11,9 @@ from typing import Final
 from pydantic import ValidationError as PydanticValidationError
 
 from prismabib.errors import ValidationError
-from prismabib.project import Criteria
+from prismabib.gui.query_form_model import ENRICHMENT_REASON
+from prismabib.project import Criteria, Project
+from prismabib.search_view import sealed_views, table_view
 
 #: Form field keys, in the order the form shows them; the first three hold single values.
 FIELDS: Final = (
@@ -26,6 +28,10 @@ FIELDS: Final = (
     "manual_fulltext.exclude_reason_codes",
 )
 LIST_FIELDS: Final = FIELDS[3:]
+STANDARD_SUBJECT_REASON: Final = (
+    "In a STANDARD project the subject areas come from the cascade, which needs a sealed "
+    "search. Seal a search first, then set them here."
+)
 
 
 class CriteriaFormError(ValidationError):
@@ -34,6 +40,20 @@ class CriteriaFormError(ValidationError):
     def __init__(self, fields: dict[str, str]) -> None:
         super().__init__("; ".join(f"{k}: {v}" for k, v in fields.items()))
         self.fields = fields
+
+
+def subject_areas_note(project: Project) -> str | None:
+    """Why the Subject areas field is locked, or ``None`` when it can be edited (#490 Decision 27).
+
+    OpenAlex mode always edits it. A STANDARD project edits it once a STANDARD search is sealed,
+    since the cascade then supplies the areas. Any other Scopus project gets the Query screen's
+    Enrichment reason.
+    """
+    if project.source_mode == "openalex":
+        return None
+    if table_view(project) != "STANDARD":
+        return ENRICHMENT_REASON
+    return None if "STANDARD" in sealed_views(project) else STANDARD_SUBJECT_REASON
 
 
 def _lines(text: str) -> list[str]:
