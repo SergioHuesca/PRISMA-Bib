@@ -576,12 +576,10 @@ def _capture_layer1(
     resolved = project.criteria if criteria is None else criteria
     with _layer1_connection(project, connection) as open_connection:
         attributes = _fetch_record_attributes(open_connection)
-        abstract_run_count = open_connection.execute(
-            "SELECT count(*) FROM abstract_runs"
-        ).fetchone()
-        enrichment_attempted = abstract_run_count is not None and bool(abstract_run_count[0])
+        enrichment_attempted = _has_rows(open_connection, "abstract_runs")
+        standard = _has_rows(open_connection, "runs WHERE view = 'STANDARD'")
     _refuse_unenforceable_subject_filter(
-        project, resolved, attributes, enrichment_attempted=enrichment_attempted
+        project, resolved, attributes, enrichment_attempted=enrichment_attempted, standard=standard
     )
     automated, language, excluded_by_reason = _compute_a_and_l(attributes, resolved)
     return _Layer1View(
@@ -593,12 +591,19 @@ def _capture_layer1(
     )
 
 
+def _has_rows(connection: duckdb.DuckDBPyConnection, source: str) -> bool:
+    """Whether ``source`` (a table, or a table with a WHERE clause) holds at least one row."""
+    row = connection.execute(f"SELECT count(*) FROM {source}").fetchone()
+    return row is not None and bool(row[0])
+
+
 def _refuse_unenforceable_subject_filter(
     project: Project,
     criteria: Criteria,
     attributes: Mapping[str, _RecordAttributes],
     *,
     enrichment_attempted: bool,
+    standard: bool = False,
 ) -> None:
     """Refuse a ``subject_areas`` restriction that this corpus cannot evaluate.
 
@@ -646,18 +651,7 @@ def _refuse_unenforceable_subject_filter(
     """
     if not criteria.subject_areas or not attributes:
         return
-    unmapped = sorted(
-        {
-            code
-            for record in attributes.values()
-            for code in record.subject_areas
-            if not area_abbrev(code)[1]
-        }
-    )
-    if unmapped:
-        # Same discipline as `store.load`'s unmapped-country report (§5 risk 8):
-        # a value this build cannot interpret must be visible, never absorbed.
-        logger.warning("prisma.subject_areas.unmapped", values=tuple(unmapped))
+    _warn_unmapped_subject_codes(attributes)
     recognisable = any(
         area_abbrev(code)[1] for record in attributes.values() for code in record.subject_areas
     )
@@ -677,39 +671,103 @@ def _refuse_unenforceable_subject_filter(
     # the diagram reports one "excluded by subject area" figure as though it had
     # been. That is the failure ADR 0018's coverage table exists to make visible,
     # and a table nothing reads makes nothing visible.
-    if enrichment_attempted and unenriched:
-        # Computed above the pragma -- see the note in `criteria._run_git`.
-        criteria_path = project.root / "criteria.yaml"
-        restricted_to = list(criteria.subject_areas)
-        shown = unenriched[:3]
-        # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
-        raise ConfigError(
-            f"{criteria_path} restricts subject_areas to {restricted_to!r}, but "
-            f"{len(unenriched)} of the {len(attributes)} records in this corpus have "
-            "never been looked up in the Abstract Retrieval API, so nothing is known "
-            f"about their subject areas (e.g. {shown}).\n\n"
-            "A record with no subject-area data passes this filter, so the review "
-            "would proceed with the restriction applied to only "
-            f"{len(attributes) - len(unenriched)} of {len(attributes)} records while the "
-            "PRISMA diagram reported a single 'excluded by subject area' count -- a "
-            "number computed over an unknown fraction of the corpus, which is exactly "
-            "the kind of plausible wrong figure this tool exists to prevent.\n\n"
-            "Run `prismabib enrich` to completion (it is resumable and does not "
-            "re-spend quota on records already fetched), then rebuild. Records Scopus "
-            "cannot resolve (404) or refuses (403) do not block this: they are recorded "
-            "as looked-up-and-unavailable and count as answered."
-        )
-        # pragma: no mutate end
+    #
+    # A STANDARD project has no abstract run to wait for: its subject areas come from the
+    # cascade, so the restriction applies only once every record has an answer (#490 Decision 27).
+    if (enrichment_attempted or standard) and unenriched:
+        raise _incomplete_coverage_error(project, criteria, attributes, unenriched, standard)
     if recognisable:
         return
+    raise _unrecognised_codes_error(project, criteria, len(attributes), standard)
+
+
+def _warn_unmapped_subject_codes(attributes: Mapping[str, _RecordAttributes]) -> None:
+    """Log every subject-area value this build cannot map to an ASJC grouping, once."""
+    unmapped = sorted(
+        {
+            code
+            for record in attributes.values()
+            for code in record.subject_areas
+            if not area_abbrev(code)[1]
+        }
+    )
+    if unmapped:
+        # Same discipline as `store.load`'s unmapped-country report (§5 risk 8):
+        # a value this build cannot interpret must be visible, never absorbed.
+        logger.warning("prisma.subject_areas.unmapped", values=tuple(unmapped))
+
+
+def _incomplete_coverage_error(
+    project: Project,
+    criteria: Criteria,
+    attributes: Mapping[str, _RecordAttributes],
+    unenriched: list[str],
+    standard: bool,
+) -> ConfigError:
+    """The refusal for records no one has asked about: it names `cascade` in a STANDARD project."""
+    # Computed above the pragma -- see the note in `criteria._run_git`.
+    criteria_path = project.root / "criteria.yaml"
+    restricted_to = list(criteria.subject_areas)
+    shown = unenriched[:3]
+    if standard:
+        # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
+        return ConfigError(
+            f"{criteria_path} restricts subject_areas to {restricted_to!r}, but "
+            f"{len(unenriched)} of the {len(attributes)} records in this corpus have no answer "
+            f"from Scopus about their subject areas yet (e.g. {shown}).\n\n"
+            "A record with no subject-area data passes this filter, so the restriction would "
+            "apply to only part of the corpus while the PRISMA diagram reported a single "
+            "'excluded by subject area' count.\n\n"
+            "Run `prismabib cascade` to completion (it is resumable and does not ask again "
+            "about records already answered), then rebuild. Records Scopus does not have (404) "
+            "or refuses (403) count as answered; a malformed answer does not, and is asked "
+            "again on the next run."
+        )
+        # pragma: no mutate end
+    # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
+    return ConfigError(
+        f"{criteria_path} restricts subject_areas to {restricted_to!r}, but "
+        f"{len(unenriched)} of the {len(attributes)} records in this corpus have "
+        "never been looked up in the Abstract Retrieval API, so nothing is known "
+        f"about their subject areas (e.g. {shown}).\n\n"
+        "A record with no subject-area data passes this filter, so the review "
+        "would proceed with the restriction applied to only "
+        f"{len(attributes) - len(unenriched)} of {len(attributes)} records while the "
+        "PRISMA diagram reported a single 'excluded by subject area' count -- a "
+        "number computed over an unknown fraction of the corpus, which is exactly "
+        "the kind of plausible wrong figure this tool exists to prevent.\n\n"
+        "Run `prismabib enrich` to completion (it is resumable and does not "
+        "re-spend quota on records already fetched), then rebuild. Records Scopus "
+        "cannot resolve (404) or refuses (403) do not block this: they are recorded "
+        "as looked-up-and-unavailable and count as answered."
+    )
+    # pragma: no mutate end
+
+
+def _unrecognised_codes_error(
+    project: Project, criteria: Criteria, total: int, standard: bool
+) -> ConfigError:
+    """The refusal for a corpus with no usable subject code: it names `cascade` in STANDARD."""
     # Computed above the pragma, not interpolated inside it -- see the note in
     # `criteria._run_git`.
     criteria_path = project.root / "criteria.yaml"
     restricted_to = list(criteria.subject_areas)
+    if standard:
+        # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
+        return ConfigError(
+            f"{criteria_path} restricts subject_areas to {restricted_to!r}, but not one of the "
+            f"{total} records in this corpus carries subject-area data this build recognises, "
+            "so the restriction would match every record and exclude nothing.\n\n"
+            "Run `prismabib cascade` to completion, then rebuild: Scopus supplies the subject "
+            "areas of a STANDARD project through it. If it has been run, Scopus assigned none "
+            "to these records; set subject_areas to [] and record the limitation in your "
+            "protocol."
+        )
+        # pragma: no mutate end
     # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
-    raise ConfigError(
+    return ConfigError(
         f"{criteria_path} restricts subject_areas to "
-        f"{restricted_to!r}, but not one of the {len(attributes)} records "
+        f"{restricted_to!r}, but not one of the {total} records "
         "in this corpus carries subject-area data this build recognises, so the "
         "restriction would match every "
         "record and exclude nothing.\n"

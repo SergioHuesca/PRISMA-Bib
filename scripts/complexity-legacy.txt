@@ -39,7 +39,7 @@ src/prismabib/gui/query_form.py build_query_form 1 11
 src/prismabib/gui/query_form_model.py field_errors 1 18
 src/prismabib/gui/query_form_model.py load 1 11
 src/prismabib/gui/service.py _classify 1 13
-src/prismabib/prisma/engine.py _refuse_unenforceable_subject_filter 1 14
+src/prismabib/prisma/engine.py _refuse_unenforceable_subject_filter 1 11
 src/prismabib/project.py Project.init 1 11
 src/prismabib/query.py _check_project_compound_terms 1 12
 src/prismabib/query.py _coerce_compound_group 1 12
@@ -61,7 +61,6 @@ src/prismabib/store/load.py _check_openalex_outcome 1 11
 src/prismabib/store/load.py _finalise_openalex_search 1 15
 src/prismabib/store/load.py _fold_registrations 1 20
 src/prismabib/store/load.py _level1_cands 1 13
-src/prismabib/store/load.py _load_abstract_run 1 11
 src/prismabib/store/load.py _load_cascade_run 1 23
 src/prismabib/store/load.py _load_fulltext_run 1 18
 src/prismabib/store/load.py _load_openalex_run 1 14
