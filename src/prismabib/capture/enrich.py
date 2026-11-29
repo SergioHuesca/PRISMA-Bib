@@ -186,7 +186,7 @@ from prismabib.capture.manifest import AbstractRunManifest, AbstractUnavailable,
 from prismabib.config import Settings, require_scopus_key
 from prismabib.errors import EntitlementError, ValidationError
 from prismabib.project import Project
-from prismabib.source_mode import require_capability
+from prismabib.source_mode import require_capability, require_complete_view
 from prismabib.sources.cache import HttpCache
 from prismabib.sources.ratelimit import RateLimiter
 from prismabib.sources.scopus import JsonDict, RecordNotFoundError, ScopusClient
@@ -741,6 +741,7 @@ def capture_abstracts(
             never selects a sealed directory.
     """
     require_capability(project, "scopus_abstract")
+    require_complete_view(project, "prismabib enrich")
     if budget is not None and budget < 1:
         raise ValidationError(f"budget must be a positive number of records, got {budget!r}")
     settings = Settings()

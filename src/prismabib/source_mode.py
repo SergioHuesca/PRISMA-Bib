@@ -306,6 +306,20 @@ def require_capability(project: Project, capability: str) -> str:
     return mode
 
 
+def require_complete_view(project: Project, command: str) -> None:
+    """Refuse ``command`` in a STANDARD project, whose subject areas come from the cascade (#490).
+
+    Raises:
+        ConfigError: If the project's Search view is STANDARD.
+    """
+    if table_view(project) == "STANDARD":
+        raise ConfigError(
+            f"`{command}` is not available in a STANDARD project ({_toml_path(project)}, "
+            "[search] view). Its subject areas come from the Scopus RDF cascade: run "
+            f"`prismabib cascade {project.slug}` instead."
+        )
+
+
 def require_command(project: Project, command: str) -> str:
     """Refuse unless the CLI ``command`` is allowed in the project's mode (Decision 3 matrix)."""
     if command not in COMMAND_MODES:

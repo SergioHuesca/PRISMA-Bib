@@ -976,12 +976,15 @@ def enrich(
 ) -> None:
     """Fetch subject areas from Scopus Abstract Retrieval into Layer 0.
 
-    Only needed when ``criteria.yaml`` restricts ``subject_areas``. The Search
-    API's ``view=COMPLETE`` -- the only call ``prismabib search`` makes -- does
-    not return subject-area codes, so that restriction cannot be applied to a
-    corpus captured by search alone. The engine refuses to run rather than
-    silently pass every record (ADR 0011); this command is what makes it
-    enforceable.
+    Only needed when ``criteria.yaml`` restricts ``subject_areas``. Neither
+    Search view returns subject-area codes (``view=COMPLETE`` and ``STANDARD``
+    alike), so that restriction cannot be applied to a corpus captured by search
+    alone. The engine refuses to run rather than silently pass every record (ADR
+    0011); in a COMPLETE project this command is what makes it enforceable.
+
+    A STANDARD project refuses this command: its subject areas come from
+    ``prismabib cascade``, and the restriction applies once every record has an
+    answer.
 
     **This is a different Scopus entitlement from Search ``view=COMPLETE``, and
     a key entitled for one is commonly not entitled for the other.** The first
