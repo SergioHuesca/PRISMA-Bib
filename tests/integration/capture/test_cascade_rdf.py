@@ -33,7 +33,7 @@ from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
 from tests.store_helpers import make_entry, write_sealed_run
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 _KEY = "rdf-cascade-sentinel-key-4f9a1c7e"  # pragma: allowlist secret
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "scopus_rdf"

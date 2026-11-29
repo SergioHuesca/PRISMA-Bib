@@ -2465,7 +2465,7 @@ def _load_cascade_run(acc: _Accumulator, run_dir: Path, index: _OpenAlexIndex) -
         return
     for request in manifest.requests:
         relative_file = f"{SCOPUS_CASCADE_DIRNAME}/{run_id}/{request.file}"
-        data = _verified_cascade_bytes(run_dir, manifest, request)
+        data = (run_dir / request.file).read_bytes()
         try:
             expected = _outcomes(
                 request.view, request.identifiers, request.http_status, data, request.file

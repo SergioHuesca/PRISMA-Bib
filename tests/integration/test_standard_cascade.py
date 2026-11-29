@@ -125,7 +125,6 @@ def _eids() -> list[str]:
     return [eid(y, n) for y, k in sorted(_YEARS.items()) for n in range(k)]
 
 
-@pytest.mark.unit
 def test_cascade__search_cascade_build__one_rdf_request_per_record_and_a_sealed_run(
     tmp_path: Path,
 ) -> None:
@@ -164,7 +163,6 @@ def test_cascade__the_plan_is_printed_before_any_request__and_openalex_runs_afte
     assert any("search" in r.url.params for r in services.openalex)
 
 
-@pytest.mark.unit
 def test_cascade__dry_run__prints_the_count_and_sends_and_writes_nothing(tmp_path: Path) -> None:
     project = _searched(tmp_path)
     services = Services()

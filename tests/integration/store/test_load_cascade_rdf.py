@@ -23,7 +23,7 @@ from tests.store_helpers import (
     write_sealed_run,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "scopus_rdf"
 _BODY = (_FIXTURES / "abstract_meta_no_doi_two_authors_two_affiliations_keywords.rdf").read_bytes()
@@ -85,7 +85,10 @@ def test_build__an_altered_rdf_file__is_refused(tmp_path: Path) -> None:
         build_store(project, rebuild=True)
 
 
-def test_build__an_altered_complete_cascade_file__is_refused_too(tmp_path: Path) -> None:
+def test_build__a_complete_cascade_file_with_a_stale_digest__loads_as_before(
+    tmp_path: Path,
+) -> None:
+    """COMPLETE runs are not digest-checked (spec: no COMPLETE behaviour change)."""
     project = Project.init("c", title="C", root=tmp_path)
     run_dir = write_sealed_cascade_run(
         project.raw_dir,
@@ -93,10 +96,9 @@ def test_build__an_altered_complete_cascade_file__is_refused_too(tmp_path: Path)
         [{"view": "META", "identifiers": ["1"], "body": {"abstracts-retrieval-response": {}}}],
     )
     path = run_dir / "response-0000.jsonl"
-    path.write_bytes(path.read_bytes().replace(b"{}", b"[]"))
+    path.write_bytes(path.read_bytes() + b" ")
 
-    with pytest.raises(StoreError, match="digest"):
-        build_store(project, rebuild=True)
+    build_store(project, rebuild=True)
 
 
 def test_build__an_rdf_manifest_that_disagrees_with_the_bytes__is_refused(tmp_path: Path) -> None:
