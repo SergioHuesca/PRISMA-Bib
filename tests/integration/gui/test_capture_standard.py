@@ -285,3 +285,24 @@ def test_the_keys_are_in_no_stored_file(tmp_path: Path) -> None:
     ]
 
     assert leaks == []
+
+
+def test_beyond_the_measured_size__a_sealed_run_still_shows_the_mark(tmp_path: Path) -> None:
+    project, fake = _project(tmp_path), FakeScopus(dict(_BIG))
+    with respx.mock:
+        fake.install(_URL)
+        _start(project)
+        sealed = _finish(project)
+
+    assert sealed.state is S.SEALED and sealed.standard_total == 7_000
+    assert "beyond the measured size of 6,602" in _screen(project)
+
+
+def test_beyond_the_measured_size__a_sealed_run_within_it_shows_no_mark(tmp_path: Path) -> None:
+    project, fake = _project(tmp_path), FakeScopus(dict(_ONE_PART))
+    with respx.mock:
+        fake.install(_URL)
+        _start(project)
+        _finish(project)
+
+    assert "beyond the measured size" not in _screen(project)

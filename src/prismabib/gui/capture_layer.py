@@ -18,12 +18,13 @@ from typing import Any, Final
 from prismabib.capture.discard import discard_run
 from prismabib.capture.layout import CACHE_DIRNAME, NON_RUN_DIRNAMES, is_sealed
 from prismabib.capture.progress import CaptureProgress
+from prismabib.capture.search_standard import read_paging_record
 from prismabib.capture.writer import (  # pyright: ignore[reportPrivateUsage]
     _CURSOR_FILENAME,
     _load_cursor_state,
     capture_search,
 )
-from prismabib.errors import ValidationError
+from prismabib.errors import StoreError, ValidationError
 from prismabib.gui import keys_model as km
 from prismabib.gui import tasks
 from prismabib.gui.service import ErrorClass, Session, translate, write_operation
@@ -176,8 +177,23 @@ def _scopus_runs(project: Project) -> Iterator[tuple[bool, CaptureStatus | None]
             yield False, status
 
 
+def _sealed_standard_total(project: Project) -> int | None:
+    """The total of a sealed STANDARD run, from its verified paging record; else ``None``."""
+    raw = project.raw_dir
+    for run in sorted(raw.iterdir()) if raw.is_dir() else []:
+        if run.is_dir() and run.name not in NON_RUN_DIRNAMES and is_sealed(run):
+            try:
+                return int(read_paging_record(run)["total"])
+            except StoreError:  # a COMPLETE run has no paging record
+                continue
+    return None
+
+
 def _disk(project: Project) -> CaptureStatus:
-    return disk_status(_scopus_runs(project))
+    status = disk_status(_scopus_runs(project))
+    if status.state is CaptureState.SEALED:
+        return replace(status, standard_total=_sealed_standard_total(project))
+    return status
 
 
 def _progress_fields(seen: CaptureProgress | None) -> dict[str, Any]:
