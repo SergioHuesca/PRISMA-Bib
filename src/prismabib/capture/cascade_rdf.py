@@ -4,7 +4,8 @@ The targets are read from the raw, sealed STANDARD search runs, so they do not d
 store or on which fields a record lacks. A record already holding an answer (``value``,
 ``absent`` or ``not_found``) in a sealed RDF run or in the run to resume is left out; a
 refused or malformed answer is not an answer. Records are returned as bare Scopus ids (the
-digits of the EID), in the order the searches listed them.
+digits of the EID): never asked first, then malformed, then refused (the last answer decides;
+records left by the 404 stop are refused), each in the order the searches listed them.
 """
 
 from __future__ import annotations
@@ -12,16 +13,15 @@ from __future__ import annotations
 import json
 from typing import Final
 
-from prismabib.capture.cascade import resumable_rdf_run
+from prismabib.capture.cascade import HELD_OUTCOMES, held_scopus_ids, rdf_requests
 from prismabib.capture.enrich import _sealed_search_run_dirs  # pyright: ignore[reportPrivateUsage]
-from prismabib.capture.layout import RUN_MANIFEST_FILENAME, SCOPUS_CASCADE_DIRNAME, is_sealed
-from prismabib.capture.manifest import CascadeRequest, CascadeRunManifest, RunManifest
+from prismabib.capture.layout import RUN_MANIFEST_FILENAME
+from prismabib.capture.manifest import RunManifest
 from prismabib.errors import ValidationError
 from prismabib.project import Project
-from prismabib.sources.scopus import RDF_MEDIA_TYPE
 
 _EID_PREFIX: Final = "2-s2.0-"
-HELD_OUTCOMES: Final = frozenset({"value", "absent", "not_found"})
+_RETRY_ORDER: Final = {"malformed": 1, "refused": 2}  # never asked: 0
 
 
 def _is_eid(value: object) -> bool:
@@ -61,31 +61,14 @@ def search_scopus_ids(project: Project) -> list[str]:
     return list(found)
 
 
-def _held_in(requests: list[CascadeRequest]) -> set[str]:
-    return {o.identifier for r in requests for o in r.outcomes if o.outcome in HELD_OUTCOMES}
-
-
-def held_scopus_ids(project: Project) -> set[str]:
-    """Records a sealed RDF run, or the run to resume, answered with a held outcome."""
-    base = project.raw_dir / SCOPUS_CASCADE_DIRNAME
-    held: set[str] = set()
-    for run_dir in sorted(base.iterdir()) if base.is_dir() else []:
-        if not run_dir.is_dir() or not is_sealed(run_dir):
-            continue
-        manifest = CascadeRunManifest.model_validate_json(
-            (run_dir / RUN_MANIFEST_FILENAME).read_text(encoding="utf-8")
-        )
-        if manifest.response_media_type == RDF_MEDIA_TYPE:
-            held |= _held_in(manifest.requests)
-    if (resumable := resumable_rdf_run(project)) is not None:
-        held |= _held_in(resumable[1].requests)
-    return held
-
-
 def rdf_targets(project: Project) -> list[str]:
-    """The bare Scopus ids the RDF step still has to ask for."""
+    """The bare Scopus ids the RDF step still has to ask for, in the order to ask them."""
     held = held_scopus_ids(project)
-    return [i for i in search_scopus_ids(project) if i not in held]
+    latest = {o.identifier: o.outcome for r in rdf_requests(project) for o in r.outcomes}
+    return sorted(
+        (i for i in search_scopus_ids(project) if i not in held),
+        key=lambda i: _RETRY_ORDER.get(latest.get(i, ""), 0),
+    )
 
 
 __all__ = ["HELD_OUTCOMES", "held_scopus_ids", "rdf_targets", "search_scopus_ids"]

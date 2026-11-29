@@ -310,19 +310,17 @@ def test_capture_rdf_cascade__refusal__aborts_and_the_run_stays_unsealed(
     assert (run_dir / "progress.json").is_file()
 
 
-def test_capture_rdf_cascade__malformed_answer__aborts_unsealed_after_storing_it(
+def test_capture_rdf_cascade__malformed_answer__is_stored_unchanged_and_the_run_goes_on(
     tmp_path: Path,
 ) -> None:
     project = _project(tmp_path)
     broken = (_FIXTURES / "synthetic_malformed.rdf").read_bytes()
     fake = Fake(lambda r: httpx.Response(200, content=broken))
 
-    with pytest.raises(ValidationError, match="900000000001"):
-        _capture(project, fake, ["900000000001", "900000000002"])
+    manifest = _capture(project, fake, ["900000000001", "900000000002"])
 
-    assert len(fake.requests) == 1
-    (run_dir,) = _cascade_dir(project).iterdir()
-    assert not is_sealed(run_dir)
+    assert manifest is not None and len(fake.requests) == 2
+    run_dir = _cascade_dir(project) / manifest.run_id
     assert (run_dir / "response-0000.rdf").read_bytes() == broken
 
 

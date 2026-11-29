@@ -16,21 +16,24 @@ import pytest
 
 from prismabib.capture import cascade_commands
 from prismabib.capture.cascade import (
+    CONSECUTIVE_NOT_FOUND_LIMIT,
     _ask_rdf,
     _key_forms,
     _Progress,
     _rdf_ids,
     _Recorder,
+    _retract_404s,
     _save,
     capture_rdf_cascade,
     rdf_outcomes,
+    rdf_outcomes_agree,
     resumable_rdf_run,
 )
 from prismabib.capture.cascade_commands import _rdf_report, _run_standard, _Target
 from prismabib.capture.cascade_rdf import held_scopus_ids, rdf_targets
 from prismabib.capture.manifest import CascadeIdentifierOutcome, CascadeRequest
 from prismabib.config import Settings
-from prismabib.errors import StoreError, ValidationError
+from prismabib.errors import AuthError, EntitlementError, StoreError, ValidationError
 from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
 from prismabib.sources.scopus import RDF_MEDIA_TYPE
@@ -211,16 +214,15 @@ def test_capture_rdf_cascade__seals_one_raw_file_per_record(tmp_path: Path) -> N
     assert (manifest.trigger, manifest.fallback_opt_in) == ("search_view", False)
 
 
-def test_capture_rdf_cascade__malformed_answer__aborts_and_nothing_is_sealed(
+def test_capture_rdf_cascade__malformed_answer__is_recorded_and_the_run_is_sealed(
     tmp_path: Path,
 ) -> None:
     project = _project(tmp_path)
 
-    with pytest.raises(ValidationError, match=r"2-s2.0-1"):
-        _capture(project, lambda r: httpx.Response(200, content=_BROKEN), ["1", "2"])
+    manifest = _capture(project, lambda r: httpx.Response(200, content=_BROKEN), ["1", "2"])
 
-    (run,) = (project.raw_dir / "scopus-cascade").iterdir()
-    assert not (run / "manifest.json").exists()
+    assert [r.outcomes[0].outcome for r in manifest.requests] == ["malformed", "malformed"]
+    assert held_scopus_ids(project) == set()
 
 
 def test_capture_rdf_cascade__quota__seals_what_was_read(tmp_path: Path) -> None:
@@ -507,7 +509,7 @@ def test_ask_rdf__the_cap_is_checked_before_each_request_on_responses_not_record
     progress = _Progress(fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC))
     client = _CountingClient(progress, cost)
 
-    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], cap)  # type: ignore[arg-type]
+    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], cap, answered=False)  # type: ignore[arg-type]
 
     assert (len(client.asked), progress.stop_reason) == (asked, stop)
 
@@ -518,6 +520,150 @@ def test_ask_rdf__earlier_calls_responses_of_a_resumed_run_do_not_count(tmp_path
     )
     client = _CountingClient(progress)
 
-    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], 2)  # type: ignore[arg-type]
+    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], 2, answered=False)  # type: ignore[arg-type]
 
     assert len(client.asked) == 2 and progress.responses_seen == 52
+
+
+# -- refusals and the 404 stop (#506) ------------------------------------------------------------
+
+
+def _reply(identifier: str, status: int, outcome: str) -> CascadeRequest:
+    return _answered(identifier, outcome).model_copy(
+        update={
+            "http_status": status,
+            "outcomes": [
+                CascadeIdentifierOutcome(
+                    identifier=identifier,
+                    outcome=outcome,  # type: ignore[arg-type]
+                    http_status=status,
+                )
+            ],
+        }
+    )
+
+
+class _Scripted:
+    """Stands in for ScopusClient: answers each id as ``script`` says, else a value."""
+
+    def __init__(self, progress: _Progress, script: dict[str, Any]) -> None:
+        self.progress, self.script, self.asked = progress, script, []
+
+    def abstract_meta_rdf(self, eid: str) -> None:
+        self.asked.append(eid)
+        ident = eid.removeprefix("2-s2.0-")
+        what = self.script.get(ident, 200)
+        status, outcome = (what, "value") if what == 200 else (what, "not_found")
+        if what in (401, 403):
+            outcome = "refused"
+        self.progress.responses_seen += 1
+        self.progress.requests.append(_reply(ident, status, outcome))
+        if what == 401:
+            raise AuthError("401")
+        if what == 403:
+            raise EntitlementError("403")
+
+
+def _ask(tmp_path: Path, ids: list[str], script: dict[str, Any], *, answered: bool) -> _Scripted:
+    progress = _Progress(fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC))
+    client = _Scripted(progress, script)
+    _ask_rdf(client, _recorder(progress, tmp_path), ids, None, answered=answered)  # type: ignore[arg-type]
+    return client
+
+
+@pytest.mark.parametrize(("status", "error"), [(401, AuthError), (403, EntitlementError)])
+def test_ask_rdf__a_refusal_on_the_first_request__aborts_only_with_nothing_answered(
+    tmp_path: Path, status: int, error: type[Exception]
+) -> None:
+    ids = ["1", "2", "3"]
+    with pytest.raises(error):
+        _ask(tmp_path, ids, {"1": status}, answered=False)
+
+    client = _ask(tmp_path, ids, {"1": status}, answered=True)
+
+    assert client.asked == ["2-s2.0-1", "2-s2.0-2", "2-s2.0-3"]
+
+
+def test_ask_rdf__a_refusal_after_the_first_request__never_aborts(tmp_path: Path) -> None:
+    client = _ask(tmp_path, ["1", "2", "3"], {"2": 403, "3": 401}, answered=False)
+
+    assert len(client.asked) == 3
+
+
+def _many(n: int) -> list[str]:
+    return [str(i) for i in range(1, n + 1)]
+
+
+def test_ask_rdf__ten_404s_in_a_row_with_nothing_answered__stop_and_become_refusals(
+    tmp_path: Path,
+) -> None:
+    ids = _many(CONSECUTIVE_NOT_FOUND_LIMIT + 2)
+    progress = _Progress(fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC))
+    client = _Scripted(progress, dict.fromkeys(ids, 404))
+
+    with pytest.raises(EntitlementError, match="404"):
+        _ask_rdf(client, _recorder(progress, tmp_path), ids, None, answered=False)  # type: ignore[arg-type]
+
+    assert len(client.asked) == CONSECUTIVE_NOT_FOUND_LIMIT
+    assert {r.outcomes[0].outcome for r in progress.requests} == {"refused"}
+    assert {r.http_status for r in progress.requests} == {404}
+
+
+@pytest.mark.parametrize(
+    ("answered", "script"),
+    [
+        (True, {}),  # the project holds an answer
+        (False, {"1": 200}),  # answered earlier in the call
+        (False, {"10": 403}),  # a run of 404s broken by another response
+    ],
+)
+def test_ask_rdf__404s_below_the_stop__never_stop_it(
+    tmp_path: Path, answered: bool, script: dict[str, int]
+) -> None:
+    ids = _many(CONSECUTIVE_NOT_FOUND_LIMIT * 2 - 1)
+    client = _ask(tmp_path, ids, dict.fromkeys(ids, 404) | script, answered=answered)
+
+    assert len(client.asked) == len(ids)
+
+
+def test_retract_404s__only_the_last_ones__are_turned_into_refusals(tmp_path: Path) -> None:
+    progress = _Progress(
+        fallback_opt_in=False,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+        requests=[
+            _reply("1", 200, "value"),
+            _reply("2", 404, "not_found"),
+            _reply("3", 404, "not_found"),
+        ],
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    _retract_404s(run_dir, progress, 2)
+
+    assert [r.outcomes[0].outcome for r in progress.requests] == ["value", "refused", "refused"]
+    assert (run_dir / "progress.json").is_file()
+
+
+def test_rdf_outcomes_agree__a_404_may_be_not_found_or_refused__nothing_else_may_differ() -> None:
+    expected = rdf_outcomes("1", 404, b"")
+    refused = _reply("1", 404, "refused")
+    assert rdf_outcomes_agree(_reply("1", 404, "not_found"), expected)
+    assert rdf_outcomes_agree(refused, expected)
+    assert not rdf_outcomes_agree(_reply("1", 404, "value"), expected)
+    # only a 404 may be retracted: a 200 answer stays what its bytes say
+    ok = rdf_outcomes("1", 200, _BODY.replace(_ID.encode(), b"1"))
+    assert rdf_outcomes_agree(_answered("1", "value").model_copy(update={"outcomes": ok}), ok)
+    assert not rdf_outcomes_agree(_reply("1", 200, "refused"), ok)
+
+
+def test_load_rdf_cascade_run__a_run_with_retracted_404s__loads(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    run = write_sealed_rdf_run(
+        project.raw_dir, "20260104T000000Z-dddddddd", [(_ID, 200, _BODY), ("2", 404, b"")]
+    )
+    raw = json.loads((run / "manifest.json").read_text("utf-8"))
+    raw["requests"][1]["outcomes"][0]["outcome"] = "refused"
+    (run / "manifest.json").write_text(json.dumps(raw), "utf-8")
+
+    _load_rdf_cascade_run(_acc(), run, _manifest(run))  # does not raise

@@ -214,27 +214,39 @@ def test_resume__a_run_stopped_by_a_refusal_abort_is_resumed_and_asks_the_record
     with pytest.raises(AuthError):
         _capture(project, Fake(lambda r: httpx.Response(401, json={})), _IDS)
     (unsealed,) = _run_dirs(project)
-    assert rdf_targets(project) == _IDS  # a refusal is not an answer
+    assert rdf_targets(project) == [*_IDS[1:], _IDS[0]]  # a refusal is not an answer: asked last
 
     second = Fake()
     manifest = _capture(project, second, rdf_targets(project))
 
-    assert _eids(second) == _IDS
+    assert _eids(second) == [*_IDS[1:], _IDS[0]]
     assert _run_dirs(project) == [unsealed]
     assert manifest is not None
     outcomes = [o.outcome for r in manifest.requests for o in r.outcomes]
     assert outcomes == ["refused", *["value"] * 5]
+    assert [r.identifiers[0] for r in manifest.requests][-1] == _IDS[0]
 
 
-def test_resume__a_malformed_answer_is_asked_again_in_the_resumed_run(tmp_path: Path) -> None:
+def test_resume__a_malformed_answer_is_asked_again_in_the_resumed_run_after_the_new_records(
+    tmp_path: Path,
+) -> None:
     project = _searched(tmp_path)
-    with pytest.raises(ValidationError):
-        _capture(project, Fake(lambda r: httpx.Response(200, content=_BROKEN)), _IDS[:2])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if len(first.requests) > 1:
+            raise KeyboardInterrupt
+        return httpx.Response(200, content=_BROKEN)
+
+    first = Fake(handler)
+    with pytest.raises(KeyboardInterrupt):
+        _capture(project, first, _IDS)
+    (unsealed,) = _run_dirs(project)
 
     second = Fake()
-    _capture(project, second, rdf_targets(project))
+    manifest = _capture(project, second, rdf_targets(project))
 
-    assert _eids(second) == _IDS  # the malformed one is asked again, the rest never asked
+    assert _eids(second) == [*_IDS[1:], _IDS[0]]
+    assert manifest is not None and manifest.run_id == unsealed.name
 
 
 def test_resume__only_the_newest_unsealed_run_is_resumed(tmp_path: Path) -> None:

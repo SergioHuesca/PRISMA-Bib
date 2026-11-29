@@ -171,7 +171,7 @@ import polars as pl
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
-from prismabib.capture.cascade import _entry_ref, _outcomes, rdf_outcomes
+from prismabib.capture.cascade import _entry_ref, _outcomes, rdf_outcomes, rdf_outcomes_agree
 from prismabib.capture.layout import (
     ABSTRACTS_DIRNAME,
     NON_RUN_DIRNAMES,
@@ -2423,7 +2423,7 @@ def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRun
     for request in manifest.requests:
         data = _verified_cascade_bytes(run_dir, manifest, request)
         expected = rdf_outcomes(request.identifiers[0], request.http_status, data)
-        if expected != request.outcomes:
+        if not rdf_outcomes_agree(request, expected):
             raise StoreError(
                 f"Cascade run {manifest.run_id} request {request.index}: the manifest outcomes "
                 "disagree with the stored response bytes."
