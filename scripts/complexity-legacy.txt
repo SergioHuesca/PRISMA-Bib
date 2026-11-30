@@ -32,7 +32,6 @@ src/prismabib/fulltext/capture.py capture_fulltext 1 27
 src/prismabib/fulltext/extract.py extract_sciencedirect_xml 1 12
 src/prismabib/fulltext/resolve.py CrossrefTdmResolver.resolve 1 11
 src/prismabib/gui/criteria.py build_criteria.submit 1 12
-src/prismabib/gui/flow.py build_flow.show_cascade 1 11
 src/prismabib/gui/new_project.py build_stepper.show 1 12
 src/prismabib/gui/openalex_capture_layer.py openalex_status 1 13
 src/prismabib/gui/query_form.py build_query_form 1 11
