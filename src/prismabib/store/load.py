@@ -2463,24 +2463,32 @@ def _require_cascade_opt_in(manifest: CascadeRunManifest) -> None:
         )
 
 
+def _verify_cascade_payload(run_dir: Path, manifest: CascadeRunManifest) -> None:
+    """Refuse a run whose files do not match its sealed payload digest; once per run (#490).
+
+    Raises:
+        StoreError: If the run's payload digest is not the sealed one.
+    """
+    if payload_sha256(run_dir, manifest.payload_files) != manifest.payload_sha256:
+        raise StoreError(
+            f"Cascade run {manifest.run_id} does not match its sealed payload digest; "
+            "a stored file was altered."
+        )
+
+
 def _verified_cascade_bytes(
     run_dir: Path, manifest: CascadeRunManifest, request: CascadeRequest
 ) -> bytes:
-    """The stored bytes of one response, refused unless they match the sealed digests (#490).
+    """The stored bytes of one response, refused unless they match the sealed digest (#490).
 
     Raises:
-        StoreError: If the file's digest, or the run's payload digest, is not the sealed one.
+        StoreError: If the file's digest is not the sealed one.
     """
     data = (run_dir / request.file).read_bytes()
     if sha256(data).hexdigest() != request.sha256:
         raise StoreError(
             f"Cascade run {manifest.run_id} file {request.file} does not match its sealed "
             "digest; the stored bytes were altered."
-        )
-    if payload_sha256(run_dir, manifest.payload_files) != manifest.payload_sha256:
-        raise StoreError(
-            f"Cascade run {manifest.run_id} does not match its sealed payload digest; "
-            "a stored file was altered."
         )
     return data
 
@@ -2571,6 +2579,8 @@ def _load_rdf_cascade_run(acc: _Accumulator, run_dir: Path, manifest: CascadeRun
         answer = _rdf_subject_answer(request, data)
         if answer is not None and record_id in acc.seen_record_ids:
             _note_subject_answer(observed, record_id, answer)
+    # Once per run, after the loop: an altered request file is named by its own digest check first.
+    _verify_cascade_payload(run_dir, manifest)
     _record_subject_observations(acc, manifest.run_id, observed)
 
 

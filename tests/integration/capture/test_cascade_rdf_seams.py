@@ -313,6 +313,41 @@ def test_load_rdf_cascade_run__good_malformed_altered_and_disagreeing(tmp_path: 
         _load_rdf_cascade_run(_acc(), run, _manifest(run))
 
 
+def test_load_rdf_cascade_run__many_requests__hashes_the_run_payload_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prismabib.store import load
+
+    project = _project(tmp_path)
+    ids = ["1", "2", "3", "4", "5"]
+    run = write_sealed_rdf_run(
+        project.raw_dir,
+        "20260103T000000Z-cccccccc",
+        [(i, 200, _BODY.replace(_ID.encode(), i.encode())) for i in ids],
+    )
+    calls: list[int] = []
+    real = load.payload_sha256
+    monkeypatch.setattr(load, "payload_sha256", lambda *a: calls.append(1) or real(*a))
+
+    _load_rdf_cascade_run(_acc(), run, _manifest(run))
+
+    assert len(calls) == 1  # linear in the run, not once per request
+
+
+def test_load_rdf_cascade_run__an_altered_sibling_file__is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    run = write_sealed_rdf_run(
+        project.raw_dir,
+        "20260103T000000Z-cccccccc",
+        [("1", 200, _BODY.replace(_ID.encode(), b"1")), ("2", 200, _BROKEN)],
+    )
+    manifest = _manifest(run)
+    (run / manifest.requests[1].file).write_bytes(b"altered")
+
+    with pytest.raises(StoreError, match="digest"):
+        _load_rdf_cascade_run(_acc(), run, manifest)
+
+
 # -- _run_standard -------------------------------------------------------------------------------
 
 

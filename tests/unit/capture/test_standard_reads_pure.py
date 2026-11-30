@@ -218,6 +218,7 @@ def test_load_rdf_cascade_run__folds_values_notes_malformed_and_refuses_disagree
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     folded: list[str] = []
+    monkeypatch.setattr(load, "_verify_cascade_payload", lambda d, m: None)
     monkeypatch.setattr(load, "_verified_cascade_bytes", lambda d, m, r: b"body")
     monkeypatch.setattr(load, "_fold_rdf_answer", lambda acc, f, ident, data: folded.append(ident))
     monkeypatch.setattr(load, "_rdf_subject_answer", lambda r, d: "answer")
