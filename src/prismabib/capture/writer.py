@@ -5,6 +5,11 @@ drives :class:`~prismabib.sources.scopus.ScopusClient` end to end for one
 Boolean query and writes ``raw/<run_id>/page-0000.jsonl``,
 ``page-0001.jsonl``, ... plus ``raw/<run_id>/manifest.json`` (S02-AC1).
 
+This module is the COMPLETE search, by cursor. A STANDARD project's search is
+:func:`prismabib.capture.search_run.run_search`, which calls
+:func:`prismabib.capture.search_standard.capture_standard_search` (offset paging, no
+cursor); the sealing rules below hold for both.
+
 **How "persisted verbatim before parsing" (§2.2 line 102) is actually
 satisfied.** :meth:`ScopusClient.search` already returns *parsed* Python
 dicts -- it never hands this module raw bytes. Verbatim, pre-parse
@@ -101,7 +106,7 @@ import hashlib
 import json
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -121,11 +126,12 @@ from prismabib.capture.layout import (
 )
 from prismabib.capture.manifest import RunManifest
 from prismabib.capture.progress import CaptureProgress
-from prismabib.config import Settings, require_scopus_key
-from prismabib.errors import CaptureCancelledError, ValidationError
+from prismabib.config import Settings
+from prismabib.errors import CaptureCancelledError, ConfigError, ValidationError
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
-from prismabib.source_mode import require_capability
+from prismabib.search_view import is_standard
+from prismabib.source_mode import require_capability, require_search_view_ready
 from prismabib.sources.cache import HttpCache
 from prismabib.sources.scopus import (
     JsonDict,
@@ -138,6 +144,69 @@ logger = structlog.get_logger(__name__)
 
 _META_SUFFIX = ".meta.json"
 _CURSOR_FILENAME = "cursor.json"
+
+
+class StoredPart(BaseModel):
+    """One part of a STANDARD search's split, as stored with the run before its first page (#496)."""
+
+    query: str
+    total: int
+    label: str
+
+
+class StoredPage(BaseModel):
+    """One page of a STANDARD run: where it came from, and its raw body (#498)."""
+
+    file: str
+    part: int
+    pass_number: int
+    offset: int
+    raw: str
+    sha256: str
+
+
+class PartProgress(BaseModel):
+    """Where a STANDARD part stands: passes finished, and the next unread offset of the next one.
+
+    ``pass_entries`` and ``pass_base`` are the running count of the unfinished pass (entries kept
+    so far, and the distinct EIDs held when it began), so a pass cut short and resumed in a later
+    call is recorded whole, not from the resumed offset.
+    """
+
+    passes_done: int = 0
+    next_offset: int = 0
+    pass_entries: int = 0
+    pass_base: int = 0
+
+
+class PassEntry(BaseModel):
+    """One finished pass of a STANDARD part, as the paging record lists it."""
+
+    part: int
+    pass_number: int
+    sort: str | None
+    entries_read: int
+    new: int
+    repeated: int
+    distinct: int
+
+
+class RefusedRequest(BaseModel):
+    """A request the service refused (401 or 403): what was asked and what it answered."""
+
+    query: str | None = None
+    start: int | None = None
+    sort: str | None = None
+    error: str
+    message: str
+
+
+class NoEidPage(BaseModel):
+    """A page that held an entry with no EID: where it was and how many entries it held."""
+
+    query: str
+    start: int
+    entries: int
 
 
 class _CursorState(BaseModel):
@@ -167,6 +236,19 @@ class _CursorState(BaseModel):
 
     #: Set by :func:`prismabib.capture.discard.discard_run`; a discarded run is never resumed.
     discarded: bool = False
+
+    #: STANDARD search only (#496): the unsplit query's total and the split, stored before the
+    #: first page is requested. ``None`` and empty for a COMPLETE run.
+    total_results: int | None = None
+    parts: list[StoredPart] = []
+    #: STANDARD only (#498): each page with its part, pass and raw body; each part's progress; the
+    #: finished passes; why the run was discarded; refused requests; pages with an entry lacking an EID.
+    pages: list[StoredPage] = []
+    progress: list[PartProgress] = []
+    pass_log: list[PassEntry] = []
+    discard_reason: str | None = None
+    refused: list[RefusedRequest] = []
+    no_eid: list[NoEidPage] = []
 
 
 def _load_cursor_state(cursor_path: Path) -> _CursorState:
@@ -224,14 +306,20 @@ def _find_resumable_run(raw_dir: Path, *, query: str, view: str, endpoint: str) 
         ever a search run directory) or a sealed run (never resumed; see
         the module docstring).
     """
-    if not raw_dir.is_dir():
-        return None
+    matching = [
+        entry
+        for entry, state in _unfinished_runs(raw_dir)
+        if state.query == query and state.view == view and state.endpoint == endpoint
+    ]
+    return max(matching, key=lambda path: path.name) if matching else None
 
-    candidates: list[Path] = []
+
+def _unfinished_runs(raw_dir: Path) -> Iterator[tuple[Path, _CursorState]]:
+    """The unsealed, undiscarded runs with at least one page (a run with none is ignored)."""
+    if not raw_dir.is_dir():
+        return
     for entry in raw_dir.iterdir():
-        if not entry.is_dir() or entry.name in NON_RUN_DIRNAMES:
-            continue
-        if is_sealed(entry):
+        if not entry.is_dir() or entry.name in NON_RUN_DIRNAMES or is_sealed(entry):
             continue
         cursor_path = entry / _CURSOR_FILENAME
         if not cursor_path.is_file():
@@ -243,14 +331,35 @@ def _find_resumable_run(raw_dir: Path, *, query: str, view: str, endpoint: str) 
             # simply left alone (not deleted -- see the "never truncates or
             # deletes" rule this module follows throughout).
             continue
-        if state.discarded:
-            continue
-        if state.query == query and state.view == view and state.endpoint == endpoint:
-            candidates.append(entry)
+        if state.payload_files and not state.discarded:
+            yield entry, state
 
-    if not candidates:
-        return None
-    return max(candidates, key=lambda path: path.name)
+
+def _refuse_other_view_run(raw_dir: Path, *, query: str, view: str, endpoint: str) -> None:
+    """Discard the unfinished runs of this query in the other Search view and refuse (#490).
+
+    Called when no unfinished run in ``view`` exists. Nothing is deleted; the next search
+    starts a new run.
+
+    Raises:
+        ConfigError: If an unfinished run for ``query`` and ``endpoint`` is in another view.
+    """
+    others = [
+        (entry, state)
+        for entry, state in _unfinished_runs(raw_dir)
+        if state.query == query and state.endpoint == endpoint and state.view != view
+    ]
+    for entry, state in others:
+        state.discarded = True
+        _save_cursor_state(entry, state)
+    if others:
+        names = ", ".join(sorted(entry.name for entry, _ in others))
+        raise ConfigError(
+            f"This query has an unfinished search run in the {others[0][1].view} view ({names}), "
+            f"but the project's Search view is {view}. A project never mixes views, so the run "
+            f"is now marked discarded (its pages are kept) and nothing was requested. Search "
+            f"again to start a new {view} run."
+        )
 
 
 def _write_page(run_dir: Path, filename: str, page: JsonDict) -> None:
@@ -353,6 +462,44 @@ def _entry_count(page: JsonDict) -> int | None:
     return len(entries) if isinstance(entries, list) else None
 
 
+def check_search_can_start(
+    project: Project, settings: Settings | None = None, query: str | None = None
+) -> str:
+    """Every refusal of a search that can be made before the first request, in order.
+
+    ``prismabib search`` calls it before it prints its banner; :func:`capture_search` calls it
+    again (it has no effect the second time). It may mark an unfinished run of the other Search
+    view discarded (see :func:`_refuse_other_view_run`).
+
+    Returns:
+        The query to run: ``query``, or the one built from the project's ``[query]`` table.
+
+    Raises:
+        ConfigError: On any refusal.
+    """
+    require_capability(project, "scopus_search")
+    settings = settings or Settings()
+    view = require_search_view_ready(project, settings)  # the keys, before any request or directory
+    resolved = query if query is not None else build_query_for_project(project)
+    endpoint = ScopusClient.SEARCH_ENDPOINT
+    if _find_resumable_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint) is None:
+        _refuse_other_view_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint)
+    return resolved
+
+
+def _require_cursor_view(project: Project) -> None:
+    """Refuse a STANDARD project: its search is :func:`~prismabib.capture.search_run.run_search`.
+
+    Raises:
+        ConfigError: If the project's Search view is STANDARD (no COMPLETE request is ever sent).
+    """
+    if is_standard(project):
+        raise ConfigError(
+            "capture_search reads by cursor, which a STANDARD project's key cannot use; run "
+            "the search with prismabib.capture.search_run.run_search. Nothing was requested."
+        )
+
+
 def capture_search(
     project: Project,
     *,
@@ -364,7 +511,8 @@ def capture_search(
     """Run (or resume) one Scopus acquisition and seal it into a Layer 0 run directory.
 
     Fetches every page of ``query`` via :class:`~prismabib.sources.scopus.ScopusClient`
-    (always ``view=COMPLETE``, per BUILD_PLAN line 763 -- never silently lowered),
+    (``view=COMPLETE`` in a COMPLETE project, per BUILD_PLAN line 763 -- never silently
+    lowered; a STANDARD project is sent to the offset reader instead),
     writing each as ``raw/<run_id>/page-NNNN.jsonl`` and finishing with
     ``raw/<run_id>/manifest.json`` (S02-AC1). See the module docstring for
     exactly how verbatim pre-parse persistence, sealing, and resumption fit
@@ -402,8 +550,8 @@ def capture_search(
             ``total_results`` could ever be determined.
         AuthError: On HTTP 401 from Scopus; never retried.
         EntitlementError: On HTTP 403 for ``view=COMPLETE``; never retried,
-            never silently lowered to ``STANDARD`` (BUILD_PLAN §5 risk 1).
-            No field-level fallback is implemented in this release.
+            never silently lowered to ``STANDARD`` (BUILD_PLAN §5 risk 1); a project
+            gets ``STANDARD`` only by choosing it. No field-level fallback is implemented.
         CaptureCancelledError: If ``cancel`` was set; the run is resumable.
         QuotaExceededError: On HTTP 429 indicating the weekly quota is
             exhausted.
@@ -414,11 +562,10 @@ def capture_search(
             never occur through this function's own code paths, since
             :func:`_find_resumable_run` never selects a sealed directory.
     """
-    require_capability(project, "scopus_search")
+    _require_cursor_view(project)
     notify = on_progress or (lambda _p: None)
     settings = settings or Settings()
-    require_scopus_key(settings)  # before any run directory exists or request is made
-    resolved_query = query if query is not None else build_query_for_project(project)
+    resolved_query = check_search_can_start(project, settings, query)
     view = "COMPLETE"
     endpoint = ScopusClient.SEARCH_ENDPOINT
 

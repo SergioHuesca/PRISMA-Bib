@@ -31,7 +31,7 @@ from tests.store_helpers import create_schema
 FIELDS = ("abstract", "authors", "affiliations", "keywords")
 SOURCES = {
     "abstract": [("scopus-complete", 1), ("openalex", 4), ("manual", 5)],
-    "authors": [("scopus-complete", 1), ("openalex", 4), ("manual", 5)],
+    "authors": [("scopus-complete", 1), ("scopus-meta", 3), ("openalex", 4), ("manual", 5)],
     "affiliations": [
         ("scopus-complete", 1),
         ("scopus-standard", 2),
@@ -39,7 +39,7 @@ SOURCES = {
         ("openalex", 4),
         ("manual", 5),
     ],
-    "keywords": [("scopus-complete", 1), ("openalex-topic", 4)],
+    "keywords": [("scopus-complete", 1), ("scopus-meta", 3), ("openalex-topic", 4)],
 }
 SHA = "a" * 64
 ULID_1 = "01JCZ0000000000000000000A1"
@@ -111,7 +111,7 @@ def test_records__every_allowed_source_level_pair__is_accepted(
         ("abstract", "scopus-standard", 2),  # levels 2 and 3 never set abstract (Decision 1e)
         ("abstract", "scopus-meta", 3),
         ("authors", "scopus-standard", 2),
-        ("keywords", "scopus-meta", 3),
+        ("keywords", "scopus-standard", 2),  # RDF is level 3; the search carries no keywords
         ("keywords", "manual", 5),  # keywords take no manual value
         ("keywords", "openalex", 4),  # the keyword label is openalex-topic
         ("affiliations", "openalex-topic", 4),

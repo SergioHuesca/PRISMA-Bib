@@ -94,8 +94,10 @@ _MANUAL = ("manual", "entered manually")
 _COMPLETE = ("level1", "from Scopus COMPLETE")
 _OPENALEX = ("level4", "from OpenAlex")
 
-#: ``(field, Plural, "no <noun>", clauses)``. Keywords take no manual value (ADR 0041 Decision 3).
-_CASCADE_FIELDS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
+#: ``(field, Plural, "no <noun>", clauses)``; a clause is ``(count key suffix, phrase)``.
+CascadeField = tuple[str, str, str, tuple[tuple[str, str], ...]]
+#: Keywords take no manual value (ADR 0041 Decision 3).
+_CASCADE_FIELDS: tuple[CascadeField, ...] = (
     ("abstract", "Abstracts", "abstract", (_COMPLETE, _OPENALEX, _MANUAL)),
     ("authors", "Author lists", "author list", (_COMPLETE, _OPENALEX, _MANUAL)),
     (
@@ -125,8 +127,13 @@ def cascade_sentence(numbers: Mapping[str, Any]) -> str:
         One clause per field, with its conflict count after it (none for keywords), then
         the open and resolved totals. Never empty: every key is always present.
     """
+    return cascade_text(numbers, _CASCADE_FIELDS)
+
+
+def cascade_text(numbers: Mapping[str, Any], fields: Sequence[CascadeField]) -> str:
+    """The cascade sentence built from ``fields``, a clause list per field (see :data:`CascadeField`)."""
     parts: list[str] = []
-    for field, plural, none_noun, clauses in _CASCADE_FIELDS:
+    for field, plural, none_noun, clauses in fields:
 
         def count(suffix: str, field: str = field) -> int:
             return int(numbers[f"methods.cascade.{field}.{suffix}"])

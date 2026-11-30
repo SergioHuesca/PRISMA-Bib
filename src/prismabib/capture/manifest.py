@@ -55,8 +55,8 @@ class RunManifest(BaseModel):
         endpoint: The API endpoint queried, e.g.
             ``ScopusClient.SEARCH_ENDPOINT``.
         query: The exact Boolean query string used.
-        view: The Scopus response view used (must be ``"COMPLETE"`` for a
-            real acquisition; see BUILD_PLAN §5 risk 1).
+        view: The Scopus response view used: ``"COMPLETE"``, or ``"STANDARD"`` in a
+            STANDARD project (see BUILD_PLAN §5 risk 1 and ADR 0047).
         total_results: The server-reported total match count
             (``opensearch:totalResults`` on the first page). The **only**
             sanctioned source of the PRISMA "records identified" number.
@@ -409,19 +409,27 @@ class OpenAlexRunManifest(BaseModel):
     criteria_version: str
 
 
+def opt_in_accepted(fallback_opt_in: bool, trigger: str) -> bool:
+    """A false opt-in flag is valid only for a run the Search view triggered (#490 Decision 20)."""
+    return fallback_opt_in or trigger == "search_view"
+
+
 class CascadeIdentifierOutcome(BaseModel):
     """What one identifier of one cascade request returned (ADR 0041 Decision 6).
 
     ``identifier`` is a normalised DOI (``STANDARD``) or a bare Scopus id (``META``).
-    ``affiliations`` counts the affiliations returned, zero when none.
+    ``affiliations`` counts the affiliations returned, zero when none. ``malformed`` is an RDF
+    answer that could not be read (#490 Decision 25); ``absent_fields`` lists the fields an RDF
+    ``value`` answer lacks (Decision 21).
     """
 
     model_config = ConfigDict(frozen=True)
 
     identifier: str
-    outcome: Literal["value", "absent", "not_found", "refused"]
+    outcome: Literal["value", "absent", "not_found", "refused", "malformed"]
     http_status: int
     affiliations: int = 0
+    absent_fields: list[str] = []
 
 
 class CascadeRequest(BaseModel):
@@ -432,7 +440,8 @@ class CascadeRequest(BaseModel):
     index: int
     file: str
     sha256: str
-    encoding: Literal["verbatim", "compact"]
+    #: ``raw`` is the body byte for byte, no newline added (an RDF answer, #490 Decision 20).
+    encoding: Literal["verbatim", "compact", "raw"]
     raw_sha256: str | None = None
     view: Literal["STANDARD", "META"]
     identifiers: list[str]
@@ -448,6 +457,10 @@ class CascadeRunManifest(BaseModel):
     Written to ``raw/scopus-cascade/<run_id>/manifest.json``; its presence is the seal.
     ``api_key_used`` is a boolean, never the key. ``requests_made`` counts every HTTP
     response received, including retried 429s that are not stored.
+
+    A run of a STANDARD project (``trigger`` ``search_view``) needs no opt-in, so its
+    ``fallback_opt_in`` is false, ``budget_requests`` is 0 (no cap of the old kind) and
+    ``request_cap`` holds the cap of the call, if any (#490 Decision 20).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -460,7 +473,10 @@ class CascadeRunManifest(BaseModel):
     criteria_version: str
     fallback_opt_in: bool
     api_key_used: bool
-    budget_requests: int
+    budget_requests: int = 0
+    trigger: Literal["opt_in", "search_view"] = "opt_in"
+    response_media_type: str = "application/json"
+    request_cap: int | None = None
     requests_made: int
     stop_reason: Literal["complete", "budget", "quota"]
     requests: list[CascadeRequest]

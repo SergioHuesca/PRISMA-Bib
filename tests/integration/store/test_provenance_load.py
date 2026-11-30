@@ -46,7 +46,7 @@ R1, R2, R3 = (f"scopus:2-s2.0-80000000000{n}" for n in (1, 2, 3))
 D1, D2, D3 = "10.1000/one", "10.1000/two", "10.1000/three"
 SOURCES = {
     "abstract": {"scopus-complete", "openalex", "manual", "unavailable"},
-    "authors": {"scopus-complete", "openalex", "manual", "unavailable"},
+    "authors": {"scopus-complete", "scopus-meta", "openalex", "manual", "unavailable"},
     "affiliations": {
         "scopus-complete",
         "scopus-standard",
@@ -55,7 +55,7 @@ SOURCES = {
         "manual",
         "unavailable",
     },
-    "keywords": {"scopus-complete", "openalex-topic", "unavailable"},
+    "keywords": {"scopus-complete", "scopus-meta", "openalex-topic", "unavailable"},
 }
 
 
@@ -802,7 +802,9 @@ def test_layer0__is_byte_identical_before_and_after_the_build(tmp_path: Path) ->
     before = digest()
     build_store(project, rebuild=True)
     assert digest() == before
-    assert json.loads(next((project.raw_dir / SEARCH_RUN).glob("manifest.json")).read_text())
+    assert json.loads(
+        next((project.raw_dir / SEARCH_RUN).glob("manifest.json")).read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.integration

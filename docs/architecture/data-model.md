@@ -298,6 +298,20 @@ raw_json_line = record.source_payload_ref.resolve()
 # Returns: '{"dc:identifier":"2-s2.0-85123456789","dc:title":"Example Paper",...}'
 ```
 
+## STANDARD search runs (Layer 0)
+
+A search run of a `STANDARD` project ([ADR 0047](adr/0047-standard-search-view.md)) is laid out
+in its run directory as follows.
+
+- `page-NNNN.jsonl` holds a re-encoded copy of each page. The payload references point at these
+  lines. `payload_files` and `payload_sha256` cover these files.
+- The exact bytes as received are in `raw-<part>-pass<k>-<offset>.json` files. These are outside
+  `payload_files` and `payload_sha256`. Their sha256 values are listed in the paging record.
+- The paging record is written before the seal and carries a digest. It lists the parts, the
+  passes, the totals, the distinct counts and the repeated entries.
+- A search affiliation's payload reference is a level-2 payload reference that reuses the level-1
+  page address form, `<run_id>/page-NNNN.jsonl#<line>`. The level column tells the two apart.
+
 ## Scopus API quirks handled
 
 ### Affiliation scalar vs. list
@@ -329,7 +343,7 @@ Similarly, within an affiliation, the `afid` field is sometimes a string and som
 
 ### Missing authkeywords
 
-Some Scopus views (e.g., STANDARD) omit the `authkeywords` field. The Stage 2 acquisition code must use the COMPLETE view to include author keywords. If `authkeywords` is missing from a raw payload, the record's `author_keywords` will be an empty list (validated as optional).
+Some Scopus views (e.g., STANDARD) omit the `authkeywords` field. In a `COMPLETE` project, the Stage 2 acquisition code must use the COMPLETE view to include author keywords. In a `STANDARD` project, author keywords come from Scopus RDF at level 3 (source `scopus-meta`), not from the search. If `authkeywords` is missing from a raw payload, the record's `author_keywords` will be an empty list (validated as optional).
 
 ## Round-trip serialisation
 
@@ -386,7 +400,7 @@ The 11 tables frozen in the BUILD_PLAN are:
 - **Columns:**
   - `started_at`: TIMESTAMP when the Scopus API query executed
   - `query`: TEXT the exact Boolean query string sent to Scopus
-  - `view`: TEXT the entitlement level ("COMPLETE"; see BUILD_PLAN §5 risk 1)
+  - `view`: TEXT the Search view of the run: "COMPLETE" (the default) or "STANDARD" (see [ADR 0047](adr/0047-standard-search-view.md); BUILD_PLAN §5 risk 1 for COMPLETE)
   - `total_results`: INTEGER the Scopus API's own `opensearch:totalResults` from the first page
   - `payload_sha256`: TEXT SHA-256 of the concatenated page files, for Layer 0 integrity
   - `criteria_version`: TEXT version of the screening rules this run was captured under
@@ -452,7 +466,7 @@ The 11 tables frozen in the BUILD_PLAN are:
   - `term_norm`: TEXT normalised form (casefolded, punctuation→spaces, whitespace collapsed, singularised), e.g. `"convolutional neural network"`
 - **Role:** Keyword dictionary. Normalisation reduces duplicates (e.g. "CNN" and "convolutional neural networks" map to the same underlying concept if both normalise to the same term), but **the raw form is never discarded** (BUILD_PLAN modelling note 3, line 885). A researcher can always trace back to how keywords appeared in the original records.
 - **Singularisation:** A small, closed list (currently `convolutional neural networks` → `convolutional neural network`, etc.); no general stemming, which would mangle non-plural words ending in "s".
-- **Index keywords always empty in this stage:** The Scopus Search API `view=COMPLETE` does not return indexed keywords (Scopus "Subject Terms")—those come only from the Abstract Retrieval API. The `keywords` table and `record_keywords` rows with `kind="index"` are schema-present but data-empty today; both are real tables, not modelling gaps (see the module docstring of `store/load.py`).
+- **Index keywords always empty in this stage:** The Scopus Search API `view=COMPLETE` does not return indexed keywords (in a `COMPLETE` project; a `STANDARD` project loads none either, because its search entries and its cascade's RDF answers carry no indexed terms, and `store/load.py` sets them to an empty list) (Scopus "Subject Terms")—those come only from the Abstract Retrieval API. The `keywords` table and `record_keywords` rows with `kind="index"` are schema-present but data-empty today; both are real tables, not modelling gaps (see the module docstring of `store/load.py`).
 
 **`record_keywords`** — junction table linking records to keywords, tagged by kind.
 - **Primary key:** implicit
@@ -464,7 +478,7 @@ The 11 tables frozen in the BUILD_PLAN are:
 **`subject_areas`** — Scopus subject classification codes for records.
 - **Primary key:** implicit
 - **Columns:** `record_id`, `area_code` (e.g. "COMP" for computer science, per `criteria.yaml`)
-- **Role:** Supports subject-based filtering. Empty for a set of records captured only from the Search API — `view=COMPLETE` returns no subject-area codes — and populated by `prismabib enrich`, whose sealed Abstract Retrieval runs load via [ADR 0018](adr/0018-abstract-runs-in-layer-1.md). Holds Scopus's four-digit ASJC `@code`; `criteria.yaml` declares the four-letter grouping and `prismabib.asjc` bridges the two ([ADR 0017](adr/0017-subject-areas-match-by-asjc-grouping.md)).
+- **Role:** Supports subject-based filtering. Empty for a set of records captured only from the Search API in a `COMPLETE` project — `view=COMPLETE` returns no subject-area codes. In a `STANDARD` project the cascade's RDF answers fill it (the `dc:subject` ASJC codes). In a `COMPLETE` project it is populated by `prismabib enrich`, whose sealed Abstract Retrieval runs load via [ADR 0018](adr/0018-abstract-runs-in-layer-1.md). Holds Scopus's four-digit ASJC `@code`; `criteria.yaml` declares the four-letter grouping and `prismabib.asjc` bridges the two ([ADR 0017](adr/0017-subject-areas-match-by-asjc-grouping.md)).
 
 ### `abstract_runs`
 

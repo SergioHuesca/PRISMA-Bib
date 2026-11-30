@@ -159,6 +159,7 @@ def write_sealed_run(
     query: str = 'TITLE-ABS-KEY("test query")',
     total_results: int | None = None,
     criteria_version: str = "1.0.0",
+    view: str = "COMPLETE",
 ) -> Path:
     """Write one sealed Layer 0 run directory by hand, new true-JSONL format.
 
@@ -195,7 +196,7 @@ def write_sealed_run(
     payload_file = "page-0000.jsonl"
     lines = [json.dumps(entry, sort_keys=True, separators=(",", ":")) for entry in entries]
     text = "".join(f"{line}\n" for line in lines)
-    (run_dir / payload_file).write_text(text, encoding="utf-8")
+    (run_dir / payload_file).write_text(text, encoding="utf-8", newline="\n")
 
     payload_sha256 = hashlib.sha256((run_dir / payload_file).read_bytes()).hexdigest()
     manifest = RunManifest(
@@ -204,7 +205,7 @@ def write_sealed_run(
         finished_at=started_at,
         endpoint="https://api.elsevier.com/content/search/scopus",
         query=query,
-        view="COMPLETE",
+        view=view,  # type: ignore[arg-type]
         total_results=total_results if total_results is not None else len(entries),
         pages_fetched=1,
         payload_files=[payload_file],
@@ -212,8 +213,34 @@ def write_sealed_run(
         client_version="0.1.0",
         criteria_version=criteria_version,
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    if view == "STANDARD":
+        _write_paging_record(run_dir, query, manifest.total_results)
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
+
+
+def _write_paging_record(run_dir: Path, query: str, total: int) -> None:
+    """The minimal paging record a sealed STANDARD run carries: no raw page, one part, no pass."""
+    body: dict[str, Any] = {
+        "version": 1,
+        "query": query,
+        "view": "STANDARD",
+        "total": total,
+        "beyond_measured_size": False,
+        "outcome": "sealed",
+        "reason": None,
+        "parts": [],
+        "passes": [],
+        "repeated_entries": 0,
+        "refused": [],
+        "entries_without_eid": [],
+        "raw_files": [],
+    }
+    canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    record = {**body, "digest": hashlib.sha256(canonical.encode()).hexdigest()}
+    (run_dir / "paging-record.json").write_text(json.dumps(record), encoding="utf-8", newline="\n")
 
 
 def make_entry(
@@ -393,7 +420,7 @@ def write_sealed_abstract_run(
     payload_file = "abstracts-0000.jsonl"
     lines = [json.dumps(entry, sort_keys=True, separators=(",", ":")) for entry in entries]
     text = "".join(f"{line}\n" for line in lines)
-    (run_dir / payload_file).write_text(text, encoding="utf-8")
+    (run_dir / payload_file).write_text(text, encoding="utf-8", newline="\n")
 
     resolved_unavailable = unavailable if unavailable is not None else []
     payload_sha256 = hashlib.sha256((run_dir / payload_file).read_bytes()).hexdigest()
@@ -416,7 +443,9 @@ def write_sealed_abstract_run(
         client_version=client_version,
         criteria_version=criteria_version,
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
@@ -550,7 +579,80 @@ def write_sealed_cascade_run(
             ).hexdigest(),
         }
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
+    return run_dir
+
+
+def write_sealed_rdf_run(
+    raw_dir: Path,
+    run_id: str,
+    answers: list[tuple[str, int, bytes]],
+    *,
+    fallback_opt_in: bool = False,
+    trigger: str = "search_view",
+) -> Path:
+    """Write one sealed RDF cascade run by hand (#490 Decision 20).
+
+    Args:
+        raw_dir: The project's ``raw/`` directory.
+        run_id: Directory name.
+        answers: ``(bare Scopus id, HTTP status, body)`` per response. A 200 body is stored as
+            ``response-NNNN.rdf`` byte for byte; any other is stored as a JSONL line.
+        fallback_opt_in: The manifest's flag (false for a run the Search view triggered).
+        trigger: The manifest's trigger.
+    """
+    from prismabib.capture.cascade import _stored_form, rdf_outcomes
+    from prismabib.capture.manifest import CascadeRunManifest
+
+    run_dir = raw_dir / "scopus-cascade" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    moment = "2026-11-02T00:00:00Z"
+    requests: list[dict[str, Any]] = []
+    for index, (ident, status, body) in enumerate(answers):
+        suffix, stored, encoding, raw_sha = _stored_form("application/rdf+xml", status, body)
+        name = f"response-{index:04d}{suffix}"
+        (run_dir / name).write_bytes(stored)
+        requests.append(
+            {
+                "index": index,
+                "file": name,
+                "sha256": hashlib.sha256(stored).hexdigest(),
+                "encoding": encoding,
+                "raw_sha256": raw_sha,
+                "view": "META",
+                "identifiers": [ident],
+                "http_status": status,
+                "retrieved_at": moment,
+                "outcomes": [o.model_dump() for o in rdf_outcomes(ident, status, body)],
+            }
+        )
+    files = [r["file"] for r in requests]
+    manifest = CascadeRunManifest.model_validate(
+        {
+            "run_id": run_id,
+            "started_at": moment,
+            "finished_at": moment,
+            "endpoint": "https://api.elsevier.com/content",
+            "client_version": "0.1.0",
+            "criteria_version": "1.0.0",
+            "fallback_opt_in": fallback_opt_in,
+            "trigger": trigger,
+            "response_media_type": "application/rdf+xml",
+            "api_key_used": False,
+            "requests_made": len(answers),
+            "stop_reason": "complete",
+            "requests": requests,
+            "payload_files": files,
+            "payload_sha256": hashlib.sha256(
+                b"".join((run_dir / name).read_bytes() for name in files)
+            ).hexdigest(),
+        }
+    )
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
@@ -596,7 +698,7 @@ def write_sealed_openalex_run(
             (run_dir / name).write_bytes(spec["raw_bytes"])
         else:
             body = spec.get("body", {"results": works})
-            (run_dir / name).write_text(json.dumps(body) + "\n", encoding="utf-8")
+            (run_dir / name).write_text(json.dumps(body) + "\n", encoding="utf-8", newline="\n")
         parsed = [openalex.parse_work(w) for w in works]
         outcomes: list[dict[str, Any]] = []
         for identifier in spec["identifiers"]:
@@ -655,7 +757,9 @@ def write_sealed_openalex_run(
             "criteria_version": "1.0.0",
         }
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 

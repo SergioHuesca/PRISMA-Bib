@@ -93,6 +93,7 @@ def build_screening(project: Project, session: service.Session | None = None) ->
         stage,
         pn.pane.Markdown(f"_{FULLTEXT_NOTE}._"),
         blind,
+        pn.pane.Markdown(sl.warnings_markdown(project)),
         start,
         message,
         host,

@@ -55,6 +55,7 @@ from prismabib.capture.enrich import capture_abstracts
 from prismabib.capture.manifest import AbstractRunManifest, RunManifest
 from prismabib.capture.manual_commands import register_manual_commands
 from prismabib.capture.openalex_search_commands import openalex_search as _openalex_search_command
+from prismabib.capture.paging import SplitPlan
 from prismabib.capture.progress import CaptureProgress
 from prismabib.capture.registrations import (
     REVERSAL_REASONS,
@@ -64,7 +65,11 @@ from prismabib.capture.registrations import (
     register_candidate,
     reverse_registration,
 )
-from prismabib.capture.writer import capture_search
+from prismabib.capture.search_cap import SearchStoppedError, refuse_cap_on_complete
+from prismabib.capture.search_plan import dry_run_plan, format_plan
+from prismabib.capture.search_run import run_search
+from prismabib.capture.search_standard import standard_summary
+from prismabib.capture.writer import check_search_can_start
 from prismabib.config import ProjectsRootSettings
 from prismabib.credentials import credentials_app, openalex_key_missing
 from prismabib.errors import (
@@ -89,6 +94,8 @@ from prismabib.project import Project
 from prismabib.report.export import ExportResult, export_project
 from prismabib.report.fill import fill_manuscript
 from prismabib.report.methods import orphaned_decisions_text
+from prismabib.screening.standard_warnings import screening_warnings, warning_lines
+from prismabib.search_view import SearchView, is_standard, search_view
 from prismabib.source_commands import register_source_commands
 from prismabib.source_mode import SourceMode, git_user_name, require_command
 from prismabib.store.load import StoreStats, build_store
@@ -185,9 +192,10 @@ def _fail(exc: PrismabibError) -> NoReturn:
     # exists so that distinction survives to the surface.
     _echo_err(f"prismabib: {type(exc).__name__}")
     _echo_err(str(exc))
-    if isinstance(exc, QuotaExceededError):
+    if isinstance(exc, QuotaExceededError) and not isinstance(exc, SearchStoppedError):
         # search saves per page (cursor.json), enrich per batch and fulltext per
         # record (progress.json); the interrupted run stays unsealed and resumes.
+        # A STANDARD search stop words its own consequence (counting, dry run, plan).
         _echo_err(_QUOTA_RESUME_HINT)
     raise typer.Exit(code=_EXIT_KNOWN_ERROR)
 
@@ -256,6 +264,34 @@ class _Sources(StrEnum):
     openalex = "openalex"
     scopus = "scopus"
     both = "scopus+openalex"
+
+
+class _Views(StrEnum):
+    """The two values of ``--search-view``; the strings are the ``[search] view`` values."""
+
+    complete = "COMPLETE"
+    standard = "STANDARD"
+
+
+def _view_value(view: _Views | None) -> SearchView | None:
+    return None if view is None else view.value
+
+
+def _check_view_of_existing(project: Project, asked: _Views | None) -> None:
+    """``init`` never rewrites a project: a Search view that contradicts the recorded one is refused."""
+    recorded = search_view(project)
+    if asked is not None and asked.value != recorded:
+        raise ConfigError(
+            f"Project {project.slug!r} has Search view {recorded}, not {asked.value}. `init` "
+            "never rewrites a project; edit [search] in project.toml before the first search "
+            "is sealed."
+        )
+
+
+def _echo_standard_view(project: Project) -> None:
+    """Name the Search view at ``init`` only when it is not the default (no new line for COMPLETE)."""
+    if is_standard(project):
+        _echo("Search view: STANDARD (fixed once a search is sealed; edit [search] before that)")
 
 
 def _stdin_is_tty() -> bool:
@@ -338,6 +374,17 @@ def init(
             show_default=False,
         ),
     ] = None,
+    search_view_option: Annotated[
+        _Views | None,
+        typer.Option(
+            "--search-view",
+            help=(
+                "Search view of a NEW project: COMPLETE (default) or STANDARD (scopus+openalex "
+                "only). Fixed once a search is sealed."
+            ),
+            show_default=False,
+        ),
+    ] = None,
     root: Annotated[Path | None, _ROOT_OPTION] = None,
 ) -> None:
     """Create projects/<slug>/ and tell you which two files to edit next.
@@ -368,12 +415,20 @@ def init(
                     f"`init` never rewrites a project; to change the mode run "
                     f"`prismabib sources {slug} --set {sources.value} --actor NAME`."
                 )
+            _check_view_of_existing(
+                Project(slug=slug, root=projects_root / slug), search_view_option
+            )
         else:
             mode, not_sure = _choose_source_mode(sources)
             actor_name = _choose_actor(actor)
         if mode is not None:
             project = create_project(
-                slug, title=title, root=projects_root, source_mode=mode, reviewer=actor_name or ""
+                slug,
+                title=title,
+                root=projects_root,
+                source_mode=mode,
+                reviewer=actor_name or "",
+                search_view=_view_value(search_view_option),
             )
         else:
             project = Project.init(slug, title=title, root=projects_root)
@@ -383,6 +438,7 @@ def init(
             _echo(
                 f"Sources mode: {mode} (recorded by {actor_name}; change it with `prismabib sources`)"
             )
+        _echo_standard_view(project)
         if not_sure:
             for note in not_sure_notes(slug):
                 _echo(note)
@@ -417,6 +473,11 @@ def _render_progress(emit: Callable[[str], None]) -> Callable[[CaptureProgress],
     def render(progress: CaptureProgress) -> None:
         if progress.event == "started":
             emit(f"Run {progress.run_id} started.")
+        elif progress.event == "resumed" and progress.standard:
+            emit(
+                f"Resuming run {progress.run_id}: {progress.pages_done} page(s) already in "
+                "Layer 0 -- they are not read again."
+            )
         elif progress.event == "resumed":
             emit(
                 f"Resuming run {progress.run_id}: {progress.pages_done} page(s) already in "
@@ -426,7 +487,8 @@ def _render_progress(emit: Callable[[str], None]) -> Callable[[CaptureProgress],
         elif progress.event == "page":
             total = progress.total_results
             seen = f"{progress.records_seen:,}" + (f" of {total:,}" if total is not None else "")
-            emit(f"  page {progress.pages_done} written -- {seen} records captured, cursor saved")
+            tail = "" if progress.standard else ", cursor saved"
+            emit(f"  page {progress.pages_done} written -- {seen} records captured{tail}")
         else:
             emit(f"Run {progress.run_id} sealed; Layer 0 is now immutable.")
 
@@ -476,46 +538,107 @@ def _capture_progress(emit: Callable[[str], None]) -> Iterator[Callable[[Capture
 def search(
     slug: Annotated[str, typer.Argument(help="Project slug to capture into.")],
     root: Annotated[Path | None, _ROOT_OPTION] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help=(
+                "STANDARD projects only: count the query by year, print the parts and the "
+                "planned requests per pass, and write nothing. Sends counting requests only."
+            ),
+        ),
+    ] = False,
+    scopus_budget: Annotated[
+        int | None,
+        typer.Option(
+            "--scopus-budget",
+            min=1,
+            help=(
+                "STANDARD projects only: stop this call before a request once this many HTTP "
+                "responses were received, counting requests included. Every response counts, "
+                "retries included, so a retried request can overshoot the cap by at most 4. "
+                "A stop keeps the work, exits non-zero, and the search can resume."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Run (or resume) the Scopus capture into the immutable Layer 0 archive.
 
-    Long-running and it spends your weekly Scopus quota. Interrupting is safe:
-    every page is written to disk as it arrives and a cursor is saved after
-    each one, so re-running this command resumes from the last page written
-    instead of re-fetching it.
+    Long-running and it spends your weekly Scopus quota. In the COMPLETE Search
+    view, interrupting is safe: every page is written to disk as it arrives and
+    a cursor is saved after each one, so re-running this command resumes from
+    the last page written instead of re-fetching it. In the STANDARD view
+    (no cursor) the query is split by year, counted, and each part is read by
+    offset; the run is sealed only when it reaches the API's own total.
     """
     with _reporting_errors():
         project = Project.open(slug, root=root)
         require_command(project, "search")  # before the banner: a refusal must not say "Capturing"
+        refuse_cap_on_complete(scopus_budget, search_view(project))
+        if dry_run:
+            for line in format_plan(*dry_run_plan(project, max_requests=scopus_budget)):
+                _echo(line)
+            return
+        check_search_can_start(project)  # every refusal that needs no request comes first
+        standard = is_standard(project)
 
         _echo_err(f"Capturing Scopus for project {slug!r} into {project.raw_dir}")
-        _echo_err(
-            "This spends weekly Scopus API quota. Every page is persisted as it arrives "
-            "and a cursor is saved after each one, so Ctrl-C loses nothing: re-run "
-            f"`prismabib search {slug}` to resume from the last page written."
-        )
+        _echo_err(_search_banner(slug, standard=standard))
         _echo_err()
 
         try:
             with _capture_progress(_echo_err) as on_progress:
-                manifest = capture_search(project, on_progress=on_progress)
+                manifest = run_search(
+                    project, on_progress=on_progress, on_plan=_echo_plan, max_requests=scopus_budget
+                )
         except KeyboardInterrupt:
             _echo_err()
-            _echo_err(
-                "Interrupted. Every page already fetched is in Layer 0 and the cursor is "
-                f"saved -- re-run `prismabib search {slug}` to continue from there."
-            )
+            _echo_err(_interrupted_message(slug, standard=standard))
             raise typer.Exit(code=_EXIT_INTERRUPTED) from None
 
         _echo_err()
         _print_manifest(manifest, slug=slug, raw_dir=project.raw_dir)
 
 
+def _search_banner(slug: str, *, standard: bool) -> str:
+    """What ``search`` says before it spends quota, in the project's Search view."""
+    if standard:
+        return (
+            "This spends weekly Scopus API quota, in the STANDARD view (no cursor): the query is "
+            "counted by year, the plan is printed, then each part is read by offset. The run is "
+            "sealed only when it reaches the API's own total; otherwise it stays unsealed."
+        )
+    return (
+        "This spends weekly Scopus API quota. Every page is persisted as it arrives "
+        "and a cursor is saved after each one, so Ctrl-C loses nothing: re-run "
+        f"`prismabib search {slug}` to resume from the last page written."
+    )
+
+
+def _echo_plan(plan: SplitPlan) -> None:
+    for line in format_plan(plan):
+        _echo_err(line)
+    _echo_err()
+
+
+def _interrupted_message(slug: str, *, standard: bool) -> str:
+    if standard:
+        return (
+            "Interrupted. Every page already read is in Layer 0 and the run is not sealed -- "
+            f"re-run `prismabib search {slug}` to resume it: the query is counted again, then "
+            "reading continues at the next unread page."
+        )
+    return (
+        "Interrupted. Every page already fetched is in Layer 0 and the cursor is "
+        f"saved -- re-run `prismabib search {slug}` to continue from there."
+    )
+
+
 def _print_manifest(manifest: RunManifest, *, slug: str, raw_dir: Path) -> None:
     """Print the sealed run's manifest as a short provenance summary.
 
     Args:
-        manifest: The manifest :func:`capture_search` returned.
+        manifest: The manifest the search returned.
         slug: The project slug, used for the next-step hint.
         raw_dir: The project's Layer 0 directory.
     """
@@ -527,6 +650,9 @@ def _print_manifest(manifest: RunManifest, *, slug: str, raw_dir: Path) -> None:
     _echo(f"  payload_sha256 {manifest.payload_sha256}")
     _echo(f"  client_version {manifest.client_version}")
     _echo(f"  criteria       {manifest.criteria_version}")
+    if manifest.view == "STANDARD":
+        for line in standard_summary(raw_dir / manifest.run_id):
+            _echo(f"  {line}")
     _echo()
     _echo(f"Next: prismabib build {slug}")
 
@@ -574,6 +700,7 @@ def build(
                 "WARNING: orphaned-decision listing skipped: "
                 f"the decision log could not be read ({exc})"
             )
+        _print_screening_warnings(project)
 
 
 def _print_orphans(project: Project) -> None:
@@ -582,6 +709,13 @@ def _print_orphans(project: Project) -> None:
     if text:
         _echo()
         _echo(text)
+
+
+def _print_screening_warnings(project: Project) -> None:
+    """Warn, on stderr, of the unprocessed and abstract-less records of a STANDARD project."""
+    if (warnings := screening_warnings(project)) is not None:
+        for line in warning_lines(warnings):
+            _echo_err(line)
 
 
 def _print_store_stats(stats: StoreStats, *, slug: str, db_path: Path) -> None:
@@ -741,6 +875,7 @@ def flow(
         _print_flow(counts, slug=slug, mode=project.source_mode)
         _print_orphans(project)
         _warn_if_inconsistent(counts, mode=project.source_mode)
+        _print_screening_warnings(project)
 
 
 @app.command()
@@ -837,12 +972,15 @@ def enrich(
 ) -> None:
     """Fetch subject areas from Scopus Abstract Retrieval into Layer 0.
 
-    Only needed when ``criteria.yaml`` restricts ``subject_areas``. The Search
-    API's ``view=COMPLETE`` -- the only call ``prismabib search`` makes -- does
-    not return subject-area codes, so that restriction cannot be applied to a
-    corpus captured by search alone. The engine refuses to run rather than
-    silently pass every record (ADR 0011); this command is what makes it
-    enforceable.
+    Only needed when ``criteria.yaml`` restricts ``subject_areas``. Neither
+    Search view returns subject-area codes (``view=COMPLETE`` and ``STANDARD``
+    alike), so that restriction cannot be applied to records captured by search
+    alone. The engine refuses to run rather than silently pass every record (ADR
+    0011); in a COMPLETE project this command is what makes it enforceable.
+
+    In a STANDARD project the subject areas come from the RDF cascade
+    (``prismabib cascade``) and this command is refused: the restriction applies
+    once every record has an answer.
 
     **This is a different Scopus entitlement from Search ``view=COMPLETE``, and
     a key entitled for one is commonly not entitled for the other.** The first

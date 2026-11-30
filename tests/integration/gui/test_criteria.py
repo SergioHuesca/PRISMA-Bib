@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,12 +15,19 @@ import panel as pn
 from prismabib.errors import StepLockedError, ValidationError
 from prismabib.gui import service
 from prismabib.gui.criteria import build_criteria
-from prismabib.gui.criteria_model import CriteriaFormError, criteria_from_form, form_from_criteria
+from prismabib.gui.criteria_model import (
+    STANDARD_SUBJECT_REASON,
+    CriteriaFormError,
+    criteria_from_form,
+    form_from_criteria,
+    subject_areas_note,
+)
 from prismabib.gui.new_project import build_stepper
 from prismabib.gui.query_form_model import ENRICHMENT_REASON
 from prismabib.project import Project, scaffold_criteria
 from tests.integration.gui.helpers import text as _text
 from tests.integration.gui.test_home import unlabelled_controls
+from tests.store_helpers import make_entry, write_sealed_run
 
 pytestmark = pytest.mark.integration
 
@@ -325,3 +333,87 @@ def test_form__scopus_mode_save__keeps_the_files_subject_areas(tmp_path: Path, m
     _w(view, "Save Criteria").clicks += 1
     assert project.criteria.languages == ["English"]
     assert project.criteria.subject_areas == ["MEDI", "PSYC"]  # new check: no equivalent on main
+
+
+# -- STANDARD projects (#507): subject areas unlock once a search is sealed ---------------------
+
+
+def _standard_project(tmp_path: Path, *, sealed: bool) -> Project:
+    project = service.create_project(
+        "std-demo",
+        title="Demo",
+        root=tmp_path,
+        source_mode="scopus+openalex",
+        reviewer="Ada",
+        search_view="STANDARD",
+    )
+    if sealed:
+        write_sealed_run(
+            project.raw_dir,
+            "20260101T000000Z-aaaaaaaa",
+            [make_entry(eid="2-s2.0-9000000001", title="Study", doi="10.1000/s1")],
+            started_at=datetime(2026, 1, 1, tzinfo=UTC),
+            view="STANDARD",
+        )
+    return project
+
+
+def test_note__each_kind_of_project__gives_its_own_reason_or_none(tmp_path: Path) -> None:
+    """Fails if a STANDARD project gets the Enrichment text, or if COMPLETE stops getting it."""
+    complete = _scopus_project(tmp_path / "c", "scopus+openalex")
+    unsealed = _standard_project(tmp_path / "u", sealed=False)
+    sealed = _standard_project(tmp_path / "s", sealed=True)
+
+    assert subject_areas_note(complete) == ENRICHMENT_REASON
+    assert subject_areas_note(unsealed) == STANDARD_SUBJECT_REASON
+    assert subject_areas_note(sealed) is None
+    assert "Enrichment" not in STANDARD_SUBJECT_REASON
+    assert "STANDARD" in STANDARD_SUBJECT_REASON
+
+
+def test_note__openalex_mode__is_none(project: Project) -> None:
+    """Fails if the OpenAlex mode (where the field is editable) gets a reason."""
+    assert subject_areas_note(project) is None
+
+
+def test_form__standard_without_a_sealed_search__subject_areas_disabled_with_a_true_reason(
+    tmp_path: Path,
+) -> None:
+    """Fails while the screen shows the Enrichment text, which is wrong for STANDARD."""
+    view = build_criteria(_standard_project(tmp_path, sealed=False))
+
+    assert _w(view, "Include subject areas").disabled
+    assert STANDARD_SUBJECT_REASON in _text(view)
+    assert ENRICHMENT_REASON not in _text(view)
+
+
+def test_form__standard_with_a_sealed_search__subject_areas_is_editable_and_saved(
+    tmp_path: Path,
+) -> None:
+    """Fails while every Scopus mode keeps the field locked, so no restriction can be set."""
+    project = _standard_project(tmp_path, sealed=True)
+    view = build_criteria(project)
+
+    assert not _w(view, "Include subject areas").disabled
+    assert ENRICHMENT_REASON not in _text(view)
+    assert STANDARD_SUBJECT_REASON not in _text(view)
+
+    _w(view, "Include subject areas").value = "MEDI\nPSYC"
+    _w(view, "Save Criteria").clicks += 1
+
+    assert project.criteria.subject_areas == ["MEDI", "PSYC"]
+
+
+def test_form__standard_unsealed_save__keeps_the_files_subject_areas(tmp_path: Path) -> None:
+    """Fails if saving a locked field drops the value the file already holds."""
+    project = _standard_project(tmp_path, sealed=False)
+    path = project.root / "criteria.yaml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("subject_areas: []", "subject_areas: [MEDI]"),
+        encoding="utf-8",
+    )
+    view = build_criteria(project)
+    _w(view, "Include languages").value = "English"
+    _w(view, "Save Criteria").clicks += 1
+
+    assert project.criteria.subject_areas == ["MEDI"]

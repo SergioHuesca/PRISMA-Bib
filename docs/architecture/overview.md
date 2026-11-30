@@ -30,7 +30,7 @@ Every HTTP response from Scopus and ScienceDirect is persisted verbatim as JSONL
 
 - **Query and operators** — the exact Boolean search expression
 - **Endpoint** — which API (Search, Retrieve, ScienceDirect Full Text)
-- **View** — the entitlement level (STANDARD vs COMPLETE on Scopus)
+- **View** — the Search view: `COMPLETE` (the default) or `STANDARD`, chosen per project ([ADR 0047](adr/0047-standard-search-view.md))
 - **Timestamp** — when the query executed
 - **Result count** — how many records were returned
 - **SHA-256 hash** — of the concatenated payload bytes

@@ -23,12 +23,16 @@ A four-layer pipeline:
 ## Before you start: which source you need
 
 A review runs on one source, chosen per project. A Scopus review needs a Scopus API key with
-`COMPLETE` view entitlement. That entitlement is granted to subscribing institutions, not to
-personal or free API keys, and prismabib will not silently fall back to a lesser view.
-`STANDARD` omits author keywords and full affiliation data, which would quietly bias the keyword
-network and the geography analysis. A wrong number is worse than a refusal. Running from your
-institution's network, or asking your university library for a Scopus *institutional token*
-(`SCOPUS_INSTTOKEN`), is often enough. Get a key at [dev.elsevier.com](https://dev.elsevier.com).
+the entitlement for its Search view. A project's Search view is `COMPLETE` by default. That
+entitlement is granted to subscribing institutions, not to personal or free API keys. prismabib
+never switches the view on its own, and a refused search names the Search view setting.
+A project created with the Search view `STANDARD` is meant for a key that can read only that view. This was measured on one key.
+Its search reads by offset, its authors, keywords and subject areas come from Scopus RDF, and its
+abstracts come from OpenAlex or manual entry. It has its own limits, which are listed in
+[Limitations](docs/methodology/limitations.md#search-view-standard). Choose it knowingly. Running
+from your institution's network, or asking your university library for a Scopus *institutional
+token* (`SCOPUS_INSTTOKEN`), is often enough for `COMPLETE`. Get a key at
+[dev.elsevier.com](https://dev.elsevier.com).
 
 Without Scopus access, a review runs on OpenAlex with a free key (source mode `openalex`). Its
 records are OpenAlex's, not Scopus's. [Getting Started](docs/getting-started.md) opens with that
@@ -63,7 +67,7 @@ Scopus (mode `scopus`):
 
 ```bash
 uv run prismabib init my-scopus-review --sources scopus --title "My systematic review"
-uv run prismabib credentials set scopus        # a Scopus key entitled to COMPLETE; the prompt is hidden
+uv run prismabib credentials set scopus        # a Scopus key entitled to your Search view (COMPLETE by default); the prompt is hidden
 # edit [query] in projects/my-scopus-review/project.toml, and criteria.yaml
 uv run prismabib search my-scopus-review       # spends Scopus quota; resumable if interrupted
 uv run prismabib build my-scopus-review
@@ -93,7 +97,7 @@ walkthrough for each path is in [Getting Started](docs/getting-started.md).
   - `credentials`: Store, inspect, test and remove API keys in the git-ignored .env (ADR 0042).
   - `openalex-search <slug> --budget N`: Capture OpenAlex works for the [openalex_query] search of a project, into a sealed Layer 0 run. Needs `OPENALEX_API_KEY`.
   - `candidates add`, `manual-entry`, `manual-reverse`, `conflict-resolve`, `conflict-reverse`: Record candidates, manual values and conflict decisions. See [CHANGELOG.md](CHANGELOG.md).
-  - `cascade <slug>`: Fill missing fields: Scopus STANDARD, Scopus META, then OpenAlex.
+  - `cascade <slug>`: Fill missing fields: Scopus STANDARD, Scopus META, then OpenAlex. In a `STANDARD` project: Scopus RDF, then OpenAlex, with no opt-in.
   - `openalex <slug>`: Capture OpenAlex works for records and candidates with a field still missing.
 
 The screening view, full-text retrieval, bibliometrics, the taxonomy engine,

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import respx
 from typer.testing import CliRunner
 
 from prismabib.cli import app
@@ -16,6 +17,7 @@ from prismabib.errors import (
     AuthError,
     CaptureCancelledError,
     ConfigError,
+    EntitlementError,
     OperationCancelled,
     ProjectLockedError,
     ProjectVersionError,
@@ -467,3 +469,29 @@ def test_layer__operations__never_start_a_subprocess(
     service.translate(RuntimeError("x"))
 
     assert made.slug == "p"
+
+
+def test_translate__refused_search__shows_the_library_message_not_only_the_key_sentence() -> None:
+    from prismabib.config import Settings
+    from prismabib.sources.scopus import ScopusClient
+
+    settings = Settings(  # pragma: allowlist secret
+        _env_file=None,
+        scopus_api_key="test-api-key",  # pragma: allowlist secret
+    )
+    with respx.mock:
+        respx.get(ScopusClient.SEARCH_ENDPOINT).mock(return_value=httpx.Response(403, json={}))
+        with pytest.raises(EntitlementError) as refused:
+            list(ScopusClient(settings).search("x", view="COMPLETE"))
+
+    message = service.translate(refused.value)
+
+    assert message.error_class is ErrorClass.CREDENTIALS
+    assert "A key is missing" in message.sentence
+    assert "Search view" in message.sentence
+    assert "entitlement to the COMPLETE view" in message.sentence
+    # a refusal of any other call keeps the fixed sentence alone
+    assert (
+        service.translate(EntitlementError("403")).sentence
+        == service.SENTENCES[ErrorClass.CREDENTIALS]
+    )

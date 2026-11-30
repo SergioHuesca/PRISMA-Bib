@@ -2,7 +2,7 @@
 
 A step-by-step walkthrough for presenting prismabib to an audience at a seminar or conference. This guide is written for a researcher who is a competent presenter but not a programmer. It covers a complete end-to-end demo in 10–15 minutes, with a breakdown of what to say at each step and how to recover gracefully if something goes wrong live.
 
-**Before you start:** prismabib requires Scopus entitlement to `view=COMPLETE`. See [Getting Started](../getting-started.md#do-you-have-scopus-access) to confirm you have access. If you do not, none of the steps below will work.
+**Before you start:** a demo in a `COMPLETE` project requires Scopus entitlement to `view=COMPLETE`. A `STANDARD` project needs the entitlement for `STANDARD` instead. See [Getting Started](../getting-started.md#do-you-have-scopus-access) to confirm you have access. If you do not, none of the steps below will work.
 
 ---
 
@@ -357,7 +357,7 @@ Included
   [ADR 0016](../architecture/adr/0016-automated-exclusion-reasons.md)).
 - **"by subject area: 0" is worth pausing on.** It does not mean your subject-area restriction
   is doing nothing subtle — it means the filter had no data to work with. The Scopus Search
-  API's `view=COMPLETE` does not return subject-area codes, so unless you have run
+  API's `view=COMPLETE` does not return subject-area codes (in a `COMPLETE` project), so unless you have run
   `prismabib enrich`, that line will read `0` no matter what `criteria.yaml` declares. Being
   able to *see* that is the point: a restriction you report in your methods section but which
   excluded nothing is exactly the kind of claim a reviewer should be able to check.

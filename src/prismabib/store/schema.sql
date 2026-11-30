@@ -41,7 +41,7 @@ CREATE TABLE records (
            AND abstract_payload_ref IS NULL)
       OR (abstract_outcome = 'value' AND abstract_payload_ref IS NOT NULL
           AND abstract_source <> 'unavailable'))),
-  CHECK ((authors_source, authors_level) IN (('scopus-complete', 1), ('openalex', 4), ('manual', 5), ('unavailable', 0))
+  CHECK ((authors_source, authors_level) IN (('scopus-complete', 1), ('scopus-meta', 3), ('openalex', 4), ('manual', 5), ('unavailable', 0))
     AND ((authors_outcome = 'unavailable' AND authors_source = 'unavailable'
            AND authors_payload_ref IS NULL)
       OR (authors_outcome = 'value' AND authors_payload_ref IS NOT NULL
@@ -51,7 +51,7 @@ CREATE TABLE records (
            AND affiliations_payload_ref IS NULL)
       OR (affiliations_outcome = 'value' AND affiliations_payload_ref IS NOT NULL
           AND affiliations_source <> 'unavailable'))),
-  CHECK ((keywords_source, keywords_level) IN (('scopus-complete', 1), ('openalex-topic', 4), ('unavailable', 0))
+  CHECK ((keywords_source, keywords_level) IN (('scopus-complete', 1), ('scopus-meta', 3), ('openalex-topic', 4), ('unavailable', 0))
     AND ((keywords_outcome = 'unavailable' AND keywords_source = 'unavailable'
            AND keywords_payload_ref IS NULL)
       OR (keywords_outcome = 'value' AND keywords_payload_ref IS NOT NULL

@@ -2,7 +2,7 @@
 
 Starting needs an explicit confirmation that follows a size check of the query as it is now.
 The capture runs on the Project's task runner (:mod:`prismabib.gui.tasks`). Nothing here deletes
-or overwrites a Sealed run: the only writes are ``capture_search`` (which seals a new run or
+or overwrites a Sealed run: the only writes are ``run_search`` (which seals a new run or
 resumes an unsealed one) and the library's ``discard_run`` (which marks an unsealed run).
 """
 
@@ -18,17 +18,19 @@ from typing import Any, Final
 from prismabib.capture.discard import discard_run
 from prismabib.capture.layout import CACHE_DIRNAME, NON_RUN_DIRNAMES, is_sealed
 from prismabib.capture.progress import CaptureProgress
+from prismabib.capture.search_run import run_search
+from prismabib.capture.search_standard import read_paging_record
 from prismabib.capture.writer import (  # pyright: ignore[reportPrivateUsage]
     _CURSOR_FILENAME,
     _load_cursor_state,
-    capture_search,
 )
-from prismabib.errors import ValidationError
+from prismabib.errors import StoreError, ValidationError
 from prismabib.gui import keys_model as km
 from prismabib.gui import tasks
 from prismabib.gui.service import ErrorClass, Session, translate, write_operation
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
+from prismabib.search_view import is_standard
 from prismabib.user_settings import load_settings
 
 TASK_NAME: Final = "The Scopus capture"
@@ -65,9 +67,35 @@ STATE_TEXT: Final[dict[CaptureState, str]] = {
 }
 
 
+#: A STANDARD search can stop while counting, before any page: these two say nothing about pages.
+_STANDARD_TEXT: Final[dict[CaptureState, str]] = {
+    CaptureState.NETWORK_STOPPED: (
+        "Stopped by a network failure. What was fetched is kept; capture again to continue."
+    ),
+    CaptureState.QUOTA_WAIT: (
+        "Waiting for the Scopus quota to reset. What was kept, and whether counting is "
+        "unfinished, is stated below."
+    ),
+}
+
+
+def standard_state_text() -> dict[CaptureState, str]:
+    """:data:`STATE_TEXT` with the states a stop while counting makes untrue reworded."""
+    return STATE_TEXT | _STANDARD_TEXT
+
+
+def state_texts(project: Project) -> dict[CaptureState, str]:
+    """The state texts of a Scopus project's capture screen, by its Search view."""
+    return standard_state_text() if is_standard(project) else STATE_TEXT
+
+
 @dataclass(frozen=True)
 class CaptureStatus:
-    """What the capture screen shows. ``message`` is a sentence and next step after a failure."""
+    """What the capture screen shows. ``message`` is a sentence and next step after a failure.
+
+    ``standard_total`` is a STANDARD search's whole-query total (running or stored with the run);
+    ``None`` for a COMPLETE search, which has no mark for the measured size.
+    """
 
     state: CaptureState
     run_id: str | None = None
@@ -75,6 +103,7 @@ class CaptureStatus:
     records_seen: int = 0
     total_results: int | None = None
     message: str = ""
+    standard_total: int | None = None
 
 
 _checked: dict[Path, str] = {}
@@ -113,6 +142,30 @@ def disk_status(runs: Iterable[tuple[bool, CaptureStatus | None]]) -> CaptureSta
     return discarded or CaptureStatus(CaptureState.NOT_STARTED)
 
 
+def _unsealed_status(run: Path) -> CaptureStatus | None:
+    """The status of an unsealed run, or ``None`` when it has no readable sidecar or no page."""
+    try:
+        cursor = _load_cursor_state(run / _CURSOR_FILENAME)
+    except (OSError, ValueError):
+        return None
+    if not cursor.payload_files:  # a run with no page is not shown (#494)
+        return None
+    if cursor.discarded:  # a STANDARD run keeps why (#498); a COMPLETE one has no reason
+        return CaptureStatus(
+            CaptureState.DISCARDED,
+            run.name,
+            len(cursor.payload_files),
+            message=cursor.discard_reason or "",
+            standard_total=cursor.total_results,
+        )
+    return CaptureStatus(
+        CaptureState.UNSEALED,
+        run.name,
+        len(cursor.payload_files),
+        standard_total=cursor.total_results,
+    )
+
+
 def _scopus_runs(project: Project) -> Iterator[tuple[bool, CaptureStatus | None]]:
     raw = project.raw_dir
     for run in sorted(raw.iterdir()) if raw.is_dir() else []:
@@ -120,17 +173,40 @@ def _scopus_runs(project: Project) -> Iterator[tuple[bool, CaptureStatus | None]
             continue
         if is_sealed(run):
             yield True, None
-        elif (run / _CURSOR_FILENAME).is_file():
+        elif (status := _unsealed_status(run)) is not None:
+            yield False, status
+
+
+def _sealed_standard_total(project: Project) -> int | None:
+    """The total of a sealed STANDARD run, from its verified paging record; else ``None``."""
+    raw = project.raw_dir
+    for run in sorted(raw.iterdir()) if raw.is_dir() else []:
+        if run.is_dir() and run.name not in NON_RUN_DIRNAMES and is_sealed(run):
             try:
-                cursor = _load_cursor_state(run / _CURSOR_FILENAME)
-            except (OSError, ValueError):
+                return int(read_paging_record(run)["total"])
+            except StoreError:  # a COMPLETE run has no paging record
                 continue
-            state = CaptureState.DISCARDED if cursor.discarded else CaptureState.UNSEALED
-            yield False, CaptureStatus(state, run.name, len(cursor.payload_files))
+    return None
 
 
 def _disk(project: Project) -> CaptureStatus:
-    return disk_status(_scopus_runs(project))
+    status = disk_status(_scopus_runs(project))
+    if status.state is CaptureState.SEALED:
+        return replace(status, standard_total=_sealed_standard_total(project))
+    return status
+
+
+def _progress_fields(seen: CaptureProgress | None) -> dict[str, Any]:
+    """The status fields a progress report fills; a STANDARD one counts distinct records."""
+    if seen is None:
+        return {}
+    return {
+        "run_id": seen.run_id,
+        "pages_done": seen.pages_done,
+        "records_seen": seen.distinct if seen.standard else seen.records_seen,
+        "total_results": seen.total_results,
+        "standard_total": seen.total_results if seen.standard else None,
+    }
 
 
 def capture_status(project: Project) -> CaptureStatus:
@@ -138,23 +214,13 @@ def capture_status(project: Project) -> CaptureStatus:
     task = tasks.status_of(project, TASK_NAME)  # another task (a build) is not this screen's
     if task.name is None:
         return _disk(project)
-    seen: CaptureProgress | None = task.progress
-    shown: dict[str, Any] = (
-        {}
-        if seen is None
-        else {
-            "run_id": seen.run_id,
-            "pages_done": seen.pages_done,
-            "records_seen": seen.records_seen,
-            "total_results": seen.total_results,
-        }
-    )
+    shown = _progress_fields(task.progress)
     if task.running:
         state = CaptureState.CANCELLING if task.cancelling else CaptureState.RUNNING
         return CaptureStatus(state, **shown)
     if task.outcome == "failed" and task.error is not None:
         message = translate(task.error)
-        text = f"{message.sentence} {message.next_step}"
+        text = f"{message.sentence} {message.next_step}".strip()
         by_class = {
             ErrorClass.NETWORK: CaptureState.NETWORK_STOPPED,
             ErrorClass.QUOTA: CaptureState.QUOTA_WAIT,
@@ -184,7 +250,7 @@ def start_capture(session: Session, *, confirmed: bool, user_file: Path | None =
     settings = load_settings(km.project_env_file(project), user_file)
 
     def work(cancel: threading.Event, report: Any) -> object:
-        return capture_search(project, cancel=cancel, on_progress=report, settings=settings)
+        return run_search(project, cancel=cancel, on_progress=report, settings=settings)
 
     tasks.runner_for(project).start(TASK_NAME, work)
 

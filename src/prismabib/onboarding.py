@@ -10,6 +10,7 @@ from typing import Final, Literal
 
 from prismabib.errors import ValidationError
 from prismabib.project import Project
+from prismabib.search_view import SearchView
 from prismabib.source_mode import SourceMode
 
 AccessAnswer = Literal["yes", "no", "not sure"]
@@ -52,14 +53,28 @@ def source_mode_from_answer(text: str, *, fill_gaps: bool = True) -> SourceMode:
 
 
 def create_project(
-    slug: str, *, title: str, root: Path, source_mode: SourceMode, reviewer: str
+    slug: str,
+    *,
+    title: str,
+    root: Path,
+    source_mode: SourceMode,
+    reviewer: str,
+    search_view: SearchView | None = None,
 ) -> Project:
     """Create a Project with its Source mode, recorded as an event by ``reviewer``.
 
     Raises:
-        ConfigError: If ``reviewer`` is blank. Nothing is written.
+        ConfigError: If ``reviewer`` is blank, or ``search_view`` is STANDARD in a Source mode
+            other than scopus+openalex. Nothing is written.
     """
-    return Project.init(slug, title=title, root=root, source_mode=source_mode, actor=reviewer)
+    return Project.init(
+        slug,
+        title=title,
+        root=root,
+        source_mode=source_mode,
+        actor=reviewer,
+        search_view=search_view,
+    )
 
 
 def not_sure_notes(slug: str) -> list[str]:

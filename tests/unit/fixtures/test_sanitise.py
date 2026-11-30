@@ -7,6 +7,9 @@ belong under ``unit``, same as any other pure-logic module in this repo.
 
 from __future__ import annotations
 
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -18,6 +21,11 @@ from tests.fixtures.sanitise import (
     sanitise_headers,
     sanitise_page,
     sanitise_query_string,
+)
+from tests.fixtures.sanitise_rdf import (
+    assert_nothing_survives,
+    sanitise_rdf,
+    write_rdf_fixture,
 )
 
 
@@ -324,3 +332,228 @@ def test_sanitise_abstract__a_new_scalar_in_coredata__passes_through() -> None:
     sanitised = sanitise_abstract(raw)
 
     assert sanitised["abstracts-retrieval-response"]["coredata"]["pubmed-id"] == "33445566"
+
+
+# --- RDF/XML (view=META as application/rdf+xml, #502) -----------------------------------
+
+_RDF_NS = (
+    'xmlns:api="http://www.elsevier.com/xml/svapi/rdf/dtd/" '
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/" '
+    'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+    'xmlns:skos="http://www.w3.org/2004/02/skos/core#"'
+)
+_REAL_AUTHOR = "57000011122"
+_REAL_AFFILIATION = "60099988"
+_REAL_PARTNER = "AbC123xY"
+_ABSTRACT_URL = "https://api.elsevier.com/content/abstract"
+_RDF_RECORD = (
+    f"<rdf:RDF {_RDF_NS}>"
+    f'<rdf:Description rdf:about="{_ABSTRACT_URL}/scopus_id/70123456789">'
+    f"<dc:identifier>{_ABSTRACT_URL}/eid/2-s2.0-70123456789</dc:identifier>"
+    "<api:scopusId>70123456789</api:scopusId>"
+    "<api:eid>2-s2.0-70123456789</api:eid>"
+    "<prism:doi>10.1234/real.doi.2020</prism:doi>"
+    "<dc:title>Licensed Heading About Quasar Photometry</dc:title>"
+    "<prism:publicationName>Journal of Licensed Venues</prism:publicationName>"
+    "<prism:coverDate>2020-05-17</prism:coverDate>"
+    "<api:citedbyCount>87</api:citedbyCount>"
+    "<dc:creator><rdf:Seq><rdf:li>"
+    f'<api:Author rdf:about="https://api.elsevier.com/content/author/author_id/{_REAL_AUTHOR}">'
+    f"<api:authid>{_REAL_AUTHOR}</api:authid><api:surname>Realsurname</api:surname>"
+    "<api:givenName>Realgiven</api:givenName>"
+    '<api:affiliation rdf:resource="https://api.elsevier.com/content/affiliation/'
+    f'affiliation_id/{_REAL_AFFILIATION}"/>'
+    "</api:Author></rdf:li></rdf:Seq></dc:creator>"
+    '<dc:subject rdf:resource="http://data.elsevier.com/vocabulary/ASJC/2200"/>'
+    "<prism:keyword>photometric redshift</prism:keyword>"
+    '<api:scopusPage rdf:resource="https://www.scopus.com/inward/record.uri?'
+    f'partnerID={_REAL_PARTNER}&amp;scp=70123456789&amp;origin=inward"/>'
+    "</rdf:Description>"
+    '<rdf:Description rdf:about="https://api.elsevier.com/content/affiliation/'
+    f'affiliation_id/{_REAL_AFFILIATION}">'
+    f"<api:afid>{_REAL_AFFILIATION}</api:afid>"
+    "<skos:prefLabel>Institute of Licensed Studies</skos:prefLabel></rdf:Description>"
+    '<rdf:Description rdf:about="http://data.elsevier.com/vocabulary/ASJC/2200">'
+    "<api:code>2200</api:code><api:abbrev>ENGI</api:abbrev>"
+    "<skos:prefLabel>Engineering (all)</skos:prefLabel></rdf:Description>"
+    "</rdf:RDF>"
+).encode()
+
+
+def _rdf_with(old: str, new: str) -> bytes:
+    text = _RDF_RECORD.decode()
+    assert old in text
+    return text.replace(old, new, 1).encode()
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__a_record__replaces_every_value_and_keeps_asjc() -> None:
+    clean = sanitise_rdf(_RDF_RECORD)
+
+    assert_nothing_survives(_RDF_RECORD, clean)
+    text = clean.decode()
+    for real in ("Licensed", "Realsurname", "10.1234", _REAL_AUTHOR, _REAL_PARTNER, "70123456789"):
+        assert real not in text
+    assert "ASJC/2200" in text
+    assert "<api:code>2200</api:code>" in text
+    assert "2020-05-17" not in text
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__one_record__has_one_synthetic_eid_everywhere() -> None:
+    clean = sanitise_rdf(_RDF_RECORD).decode()
+    found = re.search(r"<api:eid>2-s2\.0-(\d+)</api:eid>", clean)
+
+    assert found is not None
+    digits = found.group(1)
+    assert f"scopus_id/{digits}" in clean
+    assert f"eid/2-s2.0-{digits}<" in clean
+    assert f"<api:scopusId>{digits}<" in clean
+    assert f"scp={digits}" in clean
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__same_input__is_byte_identical_whatever_ran_before() -> None:
+    first = sanitise_rdf(_RDF_RECORD)
+    sanitise_rdf(_rdf_with("70123456789</api:scopusId>", "70999999999</api:scopusId>"))
+
+    assert sanitise_rdf(_RDF_RECORD) == first
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("<dc:title>", "<dc:description>Licensed abstract</dc:description><dc:title>"),
+        ("<api:scopusId>", "<api:futureField>x</api:futureField><api:scopusId>"),
+        ("<prism:doi>", "<other:doi xmlns:other='urn:other'>x</other:doi><prism:doi>"),
+        ("<api:code>2200</api:code>", "<api:code>Free prose here</api:code>"),
+        ("<dc:title>", '<dc:title xml:lang="en">'),
+        ("<dc:creator>", "<dc:creator>Licensed prose"),
+        ("<prism:coverDate>2020-05-17<", "<prism:coverDate>Licensed prose<"),
+        ("https://www.scopus.com/inward/record.uri?", "https://example.org/x?"),
+    ],
+    ids=[
+        "unknown-element",
+        "unknown-api-element",
+        "unknown-namespace",
+        "pass-through-shape",
+        "unknown-attribute",
+        "text-in-container",
+        "text-in-pass-through",
+        "url-shape",
+    ],
+)
+def test_sanitise_rdf__anything_unknown__is_refused(old: str, new: str) -> None:
+    with pytest.raises(UnsanitisedFieldError):
+        sanitise_rdf(_rdf_with(old, new))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "prefix",
+    [b'<?xml version="1.0"?><!DOCTYPE rdf:RDF [<!ENTITY e "x">]>', b"<!DOCTYPE rdf:RDF>"],
+    ids=["entity", "bare-doctype"],
+)
+def test_sanitise_rdf__a_doctype__is_refused(prefix: bytes) -> None:
+    with pytest.raises(UnsanitisedFieldError, match="DOCTYPE"):
+        sanitise_rdf(prefix + _RDF_RECORD)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "body", [_RDF_RECORD[:-30], b"<rdf:Other xmlns:rdf='urn:x'/>"], ids=["truncated", "wrong-root"]
+)
+def test_sanitise_rdf__malformed_or_wrong_root__is_refused(body: bytes) -> None:
+    with pytest.raises(UnsanitisedFieldError):
+        sanitise_rdf(body)
+
+
+@pytest.mark.unit
+def test_write_rdf_fixture__a_refusal__writes_nothing(tmp_path: Path) -> None:
+    source = tmp_path / "recording.rdf"
+    source.write_bytes(_rdf_with("<dc:title>", "<dc:description>x</dc:description><dc:title>"))
+    destination = tmp_path / "out" / "fixture.rdf"
+
+    with pytest.raises(UnsanitisedFieldError):
+        write_rdf_fixture(source, destination)
+
+    assert not destination.parent.exists()
+
+
+@pytest.mark.unit
+def test_write_rdf_fixture__a_valid_recording__writes_the_sanitised_bytes(tmp_path: Path) -> None:
+    source = tmp_path / "recording.rdf"
+    source.write_bytes(_RDF_RECORD)
+    destination = tmp_path / "fixture.rdf"
+
+    write_rdf_fixture(source, destination)
+
+    assert destination.read_bytes() == sanitise_rdf(_RDF_RECORD)
+
+
+@pytest.mark.unit
+def test_assert_nothing_survives__an_unsanitised_copy__is_caught() -> None:
+    with pytest.raises(AssertionError):
+        assert_nothing_survives(_RDF_RECORD, _RDF_RECORD)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "fixture",
+    sorted((Path(__file__).parents[2] / "fixtures" / "scopus_rdf").glob("abstract_meta_*.rdf")),
+    ids=lambda p: p.name,
+)
+def test_rdf_fixtures__every_recording__is_within_the_sanitiser_vocabulary(fixture: Path) -> None:
+    """A fixture the sanitiser would now refuse has drifted from what it vouches for."""
+    sanitise_rdf(fixture.read_bytes())
+
+
+_PROSE_TAGS = ("dc:title", "prism:publicationName", "prism:keyword", "skos:prefLabel")
+_PLACEHOLDER = re.compile(r"(Title|Venue|Keyword|Affiliation|Label) \d+")
+
+
+def _prose_values(document: bytes) -> list[str]:
+    root = ET.fromstring(document)
+    return [
+        el.text or ""
+        for tag in _PROSE_TAGS
+        for el in root.iter("{" + _RDF_URI[tag.split(":")[0]] + "}" + tag.split(":")[1])
+    ]
+
+
+_RDF_URI = {
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "prism": "http://prismstandard.org/namespaces/basic/2.0/",
+    "skos": "http://www.w3.org/2004/02/skos/core#",
+}
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__prose__becomes_numbered_placeholders_with_no_source_word() -> None:
+    clean = sanitise_rdf(_RDF_RECORD)
+
+    values = _prose_values(clean)
+    assert values
+    assert all(_PLACEHOLDER.fullmatch(value) for value in values)
+    source_words = {w for v in _prose_values(_RDF_RECORD) for w in re.findall(r"[A-Za-z]{3,}", v)}
+    output_words = set(re.findall(r"[A-Za-z]{3,}", clean.decode()))
+    assert not source_words & output_words
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__different_texts_in_two_records__give_identical_output() -> None:
+    other = _rdf_with("Licensed Heading About Quasar Photometry", "x").decode()
+    other = other.replace("Journal of Licensed Venues", "Y").replace("photometric redshift", "Z")
+    other = other.replace("Institute of Licensed Studies", "Q").replace("Engineering (all)", "R")
+
+    assert sanitise_rdf(other.encode()) == sanitise_rdf(_RDF_RECORD)
+
+
+@pytest.mark.unit
+def test_sanitise_rdf__date_and_count__keep_no_exact_value() -> None:
+    clean = sanitise_rdf(_RDF_RECORD).decode()
+
+    assert "<prism:coverDate>2020-06-15<" in clean
+    assert "<api:citedbyCount>1<" in clean

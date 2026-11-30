@@ -2,12 +2,13 @@
 
 Implements every row of the "Scopus specifics" table (lines 758-768):
 
-- ``GET https://api.elsevier.com/content/search/scopus``, always with
-  ``view=COMPLETE`` -- never falls back to ``STANDARD`` on a 403; see
-  :meth:`ScopusClient.search` and BUILD_PLAN §5 risk 1.
-- Cursor pagination (``cursor=*``, then the response's own next cursor)
-  from the very first page, not ``start``/``count``, so results are never
-  capped at 5,000.
+- ``GET https://api.elsevier.com/content/search/scopus``, with
+  ``view=COMPLETE`` in a COMPLETE project -- never falls back to ``STANDARD`` on a 403;
+  see :meth:`ScopusClient.search` and BUILD_PLAN §5 risk 1. A STANDARD project reads
+  its search with ``view=STANDARD`` through :meth:`ScopusClient.search_page` instead (ADR 0047).
+- In a COMPLETE project, cursor pagination (``cursor=*``, then the response's own
+  next cursor) from the very first page, not ``start``/``count``, so results are
+  never capped at 5,000. A STANDARD search pages by offset, never with a cursor.
 - ``count=25``.
 - A header-aware, hard-capped :class:`~prismabib.sources.ratelimit.RateLimiter`
   consulted before every request.
@@ -28,7 +29,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
-from typing import Any, Literal, Self, TypeVar
+from typing import Any, Literal, Self, TypeVar, cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -355,6 +356,8 @@ class RecordNotFoundError(SourceError):
 
 
 _EID_RE = re.compile(r"2-s2\.0-\d+")
+_JSON = "application/json"
+RDF_MEDIA_TYPE = "application/rdf+xml"
 _E = TypeVar("_E", bound=SourceError)
 
 
@@ -367,6 +370,31 @@ def _with_refusal(exc: _E, response: httpx.Response) -> _E:
     exc.http_status = response.status_code  # type: ignore[attr-defined]
     exc.response_message = _response_message(response)  # type: ignore[attr-defined]
     return exc
+
+
+#: Starts the closing paragraph of a 403 message; a search drops it (STANDARD is no fallback there).
+_FALLBACK_NOTE = "prismabib will not silently retry at a lesser view."
+
+
+def _as_search_refusal(
+    exc: AuthError | EntitlementError, view: str
+) -> AuthError | EntitlementError:
+    """Rewrite a 401 or 403 of a ``search`` request to name the Search view setting (#490).
+
+    Only a search is rewritten: cascade, abstract and size-check calls share the status code
+    but not the cause. The type, ``http_status`` and ``response_message`` are kept, and
+    ``search_request`` lets the GUI show this message instead of its fixed key sentence.
+    """
+    note = (
+        f"This was a search with the Search view setting {view} ([search] view in "
+        f"project.toml). The key may lack the entitlement to the {view} view."
+    )
+    text = str(exc).split(_FALLBACK_NOTE)[0].rstrip()
+    rewritten: Any = type(exc)(f"{text}\n\n{note}")
+    rewritten.http_status = getattr(exc, "http_status", None)
+    rewritten.response_message = getattr(exc, "response_message", None)
+    rewritten.search_request = True
+    return cast("AuthError | EntitlementError", rewritten)
 
 
 def _response_message(response: httpx.Response) -> str:
@@ -508,6 +536,8 @@ class ScopusClient:
     #: record is gone" (see :class:`RecordNotFoundError`).
     ABSTRACT_URL_PREFIX = ABSTRACT_ENDPOINT_TEMPLATE.partition("{scopus_id}")[0]
     PAGE_SIZE = 25
+    #: Scopus refuses an offset request whose ``start`` plus ``count`` exceeds this.
+    MAX_START_PLUS_COUNT = 5_000
     MAX_ATTEMPTS = 5
 
     def __init__(
@@ -552,7 +582,9 @@ class ScopusClient:
     def search(
         self, query: str, *, view: str = "COMPLETE", start_cursor: str = "*"
     ) -> Iterator[JsonDict]:
-        """Iterate every page of a Scopus Search API query, via cursor pagination.
+        """Iterate every page of a COMPLETE project's Scopus Search query, by cursor.
+
+        A STANDARD project's search does not use this method; see :meth:`search_page`.
 
         Starts at ``cursor=*`` and follows each page's own next cursor
         (BUILD_PLAN line 764), never ``start``/``count`` (which caps at
@@ -606,7 +638,12 @@ class ScopusClient:
                 "count": str(self.PAGE_SIZE),
                 "cursor": cursor,
             }
-            page = self._get(self.SEARCH_ENDPOINT, params, view=view, validate=_require_search_page)
+            try:
+                page = self._get(
+                    self.SEARCH_ENDPOINT, params, view=view, validate=_require_search_page
+                )
+            except (AuthError, EntitlementError) as exc:
+                raise _as_search_refusal(exc, view) from exc
             yield page
 
             next_cursor = extract_next_cursor(page)
@@ -626,7 +663,62 @@ class ScopusClient:
         Raises:
             The same errors as :meth:`search`, plus :class:`UpstreamError` on a network failure.
         """
-        params = {"query": query, "view": "STANDARD", "count": "1"}
+        return self._count(query)
+
+    def count_total(self, query: str) -> int:
+        """Count the records ``query`` matches, for a STANDARD search's plan (#495).
+
+        One ``view=STANDARD`` request with ``count=1``, no ``cursor``, ``start`` or ``facets``,
+        never served from a cache. A 401 or 403 gives the search message (it names the Search
+        view setting), unlike :meth:`probe_size`.
+
+        Raises:
+            The same errors as :meth:`search`, plus :class:`UpstreamError` on a network failure.
+        """
+        try:
+            return self._count(query)[0]
+        except (AuthError, EntitlementError) as exc:
+            raise _as_search_refusal(exc, "STANDARD") from exc
+
+    def search_page(self, query: str, start: int, sort: str | None) -> JsonDict:
+        """Read one page of a STANDARD search by offset (#496): no cursor, never from a cache.
+
+        Args:
+            query: The part's query.
+            start: The offset of the first record; ``start`` plus the page size may not exceed
+                :data:`MAX_START_PLUS_COUNT`.
+            sort: ``None`` for the default order, or a ``sort`` value such as ``+orig-load-date``.
+
+        Raises:
+            ValidationError: If ``start`` is out of range (no request is sent), or on a bad page.
+            AuthError: On a 401, with the search message.
+            EntitlementError: On a 403, with the search message.
+            The other errors of :meth:`search`.
+        """
+        if not 0 <= start <= self.MAX_START_PLUS_COUNT - self.PAGE_SIZE:
+            raise ValidationError(
+                f"start {start} plus the page size {self.PAGE_SIZE} exceeds the "
+                f"{self.MAX_START_PLUS_COUNT:,} records Scopus reads of one query; no request sent."
+            )
+        params = {
+            "query": query,
+            "view": "STANDARD",
+            "count": str(self.PAGE_SIZE),
+            "start": str(start),
+            **({"sort": sort} if sort else {}),
+        }
+        try:
+            return self._uncached(params)[0]
+        except (AuthError, EntitlementError) as exc:
+            raise _as_search_refusal(exc, "STANDARD") from exc
+
+    def _count(self, query: str) -> tuple[int, str | None]:
+        """One uncached counting request: ``(total, X-RateLimit-Remaining or None)``."""
+        page, response = self._uncached({"query": query, "view": "STANDARD", "count": "1"})
+        return extract_total_results(page), response.headers.get("X-RateLimit-Remaining")
+
+    def _uncached(self, params: dict[str, str]) -> tuple[JsonDict, httpx.Response]:
+        """One search request that never reads or writes the cache, and its parsed page."""
         try:
             response = self._request_with_retry(self.SEARCH_ENDPOINT, params, view="STANDARD")
         except httpx.HTTPError as exc:
@@ -635,7 +727,7 @@ class ScopusClient:
         self.network_requests += 1
         page = _parse_json(response.content)
         _require_search_page(page)
-        return extract_total_results(page), response.headers.get("X-RateLimit-Remaining")
+        return page, response
 
     def abstract(self, record_id: str) -> JsonDict:
         """Fetch the full Abstract Retrieval record for one Scopus record.
@@ -838,6 +930,37 @@ class ScopusClient:
         }
         return _result(_affiliations(body.get("affiliation")), first, ids)
 
+    def abstract_meta_rdf(self, eid: str) -> bytes | None:
+        """Abstract Retrieval ``view=META`` for one record, as RDF/XML (#490 Decision 19).
+
+        One request, by EID, never cached. The body is returned as received; it is parsed by
+        :func:`prismabib.sources.scopus_rdf.parse_rdf`.
+
+        Args:
+            eid: ``2-s2.0-<digits>``.
+
+        Returns:
+            The response body, or ``None`` for HTTP 404 (Scopus has no such record).
+
+        Raises:
+            ValidationError: If ``eid`` is not an EID (no request is made).
+            AuthError: On 401.
+            EntitlementError: On 403.
+        """
+        if not _EID_RE.fullmatch(eid):
+            raise ValidationError(
+                f"abstract_meta_rdf needs an EID like '2-s2.0-<digits>', got {eid!r}."
+            )
+        url = self.ABSTRACT_ENDPOINT_TEMPLATE.format(scopus_id=eid)
+        self.network_requests += 1
+        try:
+            response = self._request_with_retry(
+                url, {"view": "META"}, view="META", accept=RDF_MEDIA_TYPE
+            )
+        except RecordNotFoundError:
+            return None
+        return response.content
+
     def _get(
         self,
         url: str,
@@ -893,7 +1016,7 @@ class ScopusClient:
         return page
 
     def _request_with_retry(
-        self, url: str, params: dict[str, str], *, view: str | None
+        self, url: str, params: dict[str, str], *, view: str | None, accept: str = _JSON
     ) -> httpx.Response:
         """Perform one logical request, retrying transient failures with backoff.
 
@@ -910,13 +1033,15 @@ class ScopusClient:
             retry=retry_if_exception_type((RateLimitError, UpstreamError)),
             reraise=True,
         )
-        response: httpx.Response = retryer(self._do_request, url, params, view)
+        response: httpx.Response = retryer(self._do_request, url, params, view, accept)
         return response
 
-    def _do_request(self, url: str, params: dict[str, str], view: str | None) -> httpx.Response:
+    def _do_request(
+        self, url: str, params: dict[str, str], view: str | None, accept: str = _JSON
+    ) -> httpx.Response:
         """Perform exactly one HTTP GET, honouring the rate limiter and raising on error status."""
         self._rate_limiter.acquire()
-        response = self._http.get(url, params=params, headers=self._headers())
+        response = self._http.get(url, params=params, headers=self._headers(accept))
         self._rate_limiter.observe_headers(response.headers)
         self._raise_for_status(response, view=view)
         return response
@@ -1028,11 +1153,11 @@ class ScopusClient:
         logger.warning("scopus.request.unexpected_status", endpoint=endpoint, status=status)
         raise UpstreamError(f"Scopus returned an unexpected HTTP {status} for {endpoint}.")
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, accept: str = _JSON) -> dict[str, str]:
         """Build the Elsevier authentication headers for every request."""
         headers = {
             "X-ELS-APIKey": require_scopus_key(self._settings).get_secret_value(),
-            "Accept": "application/json",
+            "Accept": accept,
         }
         if self._settings.scopus_insttoken is not None:
             headers["X-ELS-Insttoken"] = self._settings.scopus_insttoken.get_secret_value()

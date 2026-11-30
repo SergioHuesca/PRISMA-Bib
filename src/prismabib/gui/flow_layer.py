@@ -17,6 +17,7 @@ import threading
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 from prismabib.capture.candidates import (
@@ -36,12 +37,16 @@ from prismabib.capture.registrations import (
     register_candidate,
 )
 from prismabib.errors import CaptureCancelledError, ValidationError
+from prismabib.gui import cascade_model as cm
+from prismabib.gui import keys_model as km
 from prismabib.gui import tasks
 from prismabib.gui.service import Session, write_operation
 from prismabib.openalex_map import ClassificationRefusal
 from prismabib.prisma.flow import FlowCounts, compute_flow_counts
 from prismabib.project import Project
+from prismabib.search_view import is_standard
 from prismabib.source_mode import command_refusal, require_command
+from prismabib.user_settings import load_settings
 
 NEEDS_STORE = "Registering needs the built store. Finish the Build step first."
 
@@ -205,9 +210,22 @@ def cancel_cascade(project: Project) -> None:
     tasks.cancel_named(project, CASCADE_TASK_NAME)
 
 
+def _standard_options(
+    project: Project, cancel: threading.Event, report: Any, user_file: Path | None
+) -> dict[str, Any]:
+    """What only a STANDARD cascade gets: the saved keys, the cancel event and structured progress."""
+    if not is_standard(project):
+        return {}
+    settings = load_settings(km.project_env_file(project), user_file)
+    return {"settings": settings, "cancel": cancel, "on_progress": report}
+
+
 @write_operation
-def start_cascade(session: Session) -> None:
-    """Run the cascade in the background: OpenAlex only, no refresh, as the CLI does by default.
+def start_cascade(session: Session, *, user_file: Path | None = None) -> None:
+    """Run the cascade in the background: no Scopus opt-in, no refresh, as the CLI does by default.
+
+    A STANDARD project also asks Scopus Abstract Retrieval with the keys saved in the GUI; its
+    cancel stops before the next request and leaves the RDF run unsealed to be continued.
 
     Raises:
         ProjectLockedError: If the session is read-only.
@@ -226,7 +244,13 @@ def start_cascade(session: Session) -> None:
                 raise CaptureCancelledError("The cascade was stopped.")
 
         return run_cascade(
-            project, opt_in=False, scopus_budget=None, refresh=False, dry_run=False, emit=emit
+            project,
+            opt_in=False,
+            scopus_budget=None,
+            refresh=False,
+            dry_run=False,
+            emit=emit,
+            **_standard_options(project, cancel, report, user_file),
         )
 
     tasks.runner_for(project).start(CASCADE_TASK_NAME, work)
@@ -235,9 +259,9 @@ def start_cascade(session: Session) -> None:
 def cascade_summary(project: Project) -> str:
     """Plain sentences: for each candidate, whether it now has the OpenAlex response it needs."""
     rows = candidates(project)
-    if not rows:
+    if not rows and not cm.rdf_summary(project):
         return "There are no candidates to look up. Add a candidate first."
-    sentences = ["The cascade finished and the store was rebuilt."]
+    sentences = ["The cascade finished and the store was rebuilt.", *cm.rdf_summary(project)]
     for view in rows:
         rule = "doi" if view.doi else "title_year"
         label = f"{view.event.title} ({view.event.year})"

@@ -11,7 +11,7 @@ The running example uses the slug `my-review`. Substitute your own; nothing belo
 on the topic.
 
 If you have never run this before, read [Getting Started](../getting-started.md) first —
-in particular its statement of the Scopus `COMPLETE` entitlement requirement, which
+in particular its statement of the Scopus entitlement requirement for the project's Search view, which
 decides whether any of this can work for you at all.
 
 ## Step 1: create the project
@@ -140,7 +140,7 @@ and inject extra Boolean structure. An empty query (`terms` and `compound_terms`
 empty) raises `ValidationError` instead of running against the whole database.
 
 There is no `[snapshot]` table. `retrieved_at` and the Scopus view are not configuration:
-the view is always `COMPLETE`, and the retrieval time is recorded by the capture itself in
+the view is the project's Search view, `COMPLETE` by default, and it is fixed once a search is sealed. The retrieval time is recorded by the capture itself in
 `manifest.json`, which is the only place it can be trustworthy.
 
 ### 1e. Fill in `criteria.yaml`
@@ -156,7 +156,7 @@ temporal:                 # inclusive both ends, from the record's cover date
   year_start: 2015
   year_end: 2026
 
-subject_areas: []         # needs `prismabib enrich` first — see below
+subject_areas: []         # needs `prismabib enrich` (COMPLETE) or `prismabib cascade` (STANDARD) first — see below
 
 doc_types:
   include: [ar, cp]       # Scopus subtype codes; empty = no restriction
@@ -178,13 +178,14 @@ manual_fulltext:
 - **Unknown keys are refused**, with the closest valid key named — `language:` for
   `languages:` is caught rather than silently dropped.
 - **An inverted year window is refused** rather than leaving you with no records.
-- **`subject_areas` cannot be enforced** on records captured from the Scopus Search API,
-  because `view=COMPLETE` does not return subject-area codes. A non-empty list raises
-  `ConfigError`. See
+- **`subject_areas` cannot be enforced** on records captured from the Scopus Search API in a
+  `COMPLETE` project, because `view=COMPLETE` does not return subject-area codes. A non-empty list
+  raises `ConfigError`. See
   [Limitations](../methodology/limitations.md#subject-areas). Running `prismabib enrich` first
   makes the filter work once it has covered every record; it needs a different Scopus
   entitlement from Search (a key entitled for one is often not entitled for the other), and
-  the same section explains the completeness rule.
+  the same section explains the completeness rule. In a `STANDARD` project, `enrich` is refused
+  and `prismabib cascade` supplies the subject areas from Scopus RDF.
 
 The `exclude_reason_codes` lists are a closed vocabulary: an exclusion citing an
 undeclared code is refused. Edit the starters to the reasons your review distinguishes.
@@ -223,9 +224,11 @@ the manifest either way, but a query that is not in `project.toml` is not in git
 The run:
 
 1. Reads `project.toml` and builds the Boolean query
-2. Connects to the Scopus Search API with `view=COMPLETE` — never falling back to
-   `STANDARD`; a 403 raises `EntitlementError` and stops the run
-3. Paginates with a cursor (from `cursor=*`), never `start`/`count`, which caps at 5,000
+2. In a `COMPLETE` project, connects to the Scopus Search API with `view=COMPLETE` — never falling
+   back to `STANDARD`; a 403 raises `EntitlementError` and stops the run. A `STANDARD` project
+   connects with `view=STANDARD` and sends no cursor; see
+   [Limitations](../methodology/limitations.md#search-view-standard).
+3. In a `STANDARD` project, reads each part by offset (`start`, `count=25`), with no cursor; see [Limitations](../methodology/limitations.md#search-view-standard). In a `COMPLETE` project, paginates with a cursor (from `cursor=*`), never `start`/`count`, which caps at 5,000
 4. Writes each page to `projects/my-review/raw/<run_id>/page-0000.jsonl`,
    `page-0001.jsonl`, … with the response envelope alongside it in
    `page-0000.meta.json`, and saves a `cursor.json` sidecar after every page

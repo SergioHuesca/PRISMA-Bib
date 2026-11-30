@@ -26,11 +26,20 @@ from prismabib.capture.layout import (
     OPENALEX_SEARCH_DIRNAME,
     atomic_write_bytes,
 )
+from prismabib.config import require_openalex_key, require_scopus_key
 from prismabib.errors import ConfigError
 from prismabib.ids import MonotonicUlidFactory
 from prismabib.log import AppendOnlyLog
+from prismabib.search_view import (
+    STANDARD_MODE,
+    SearchView,
+    search_view,
+    standard_mode_error,
+    table_view,
+)
 
 if TYPE_CHECKING:
+    from prismabib.config import Settings
     from prismabib.project import Project
 
 SourceMode = Literal["scopus", "scopus+openalex", "openalex"]
@@ -305,6 +314,43 @@ def require_capability(project: Project, capability: str) -> str:
     return mode
 
 
+def require_complete_view(project: Project, command: str) -> None:
+    """Refuse ``command`` in a STANDARD project, whose subject areas come from the cascade (#490).
+
+    Raises:
+        ConfigError: If the project's Search view is STANDARD.
+    """
+    if table_view(project) == "STANDARD":
+        raise ConfigError(
+            f"`{command}` is not available in a STANDARD project ({_toml_path(project)}, "
+            "[search] view). Its subject areas come from the Scopus RDF cascade: run "
+            f"`prismabib cascade {project.slug}` instead."
+        )
+
+
+def require_search_view_ready(project: Project, settings: Settings) -> SearchView:
+    """Refuse an invalid Search view and a search that lacks its keys, before any request.
+
+    A STANDARD search needs the source mode scopus+openalex and both keys; every search needs
+    the Scopus key. Run once per search, here and nowhere else.
+
+    Returns:
+        The project's Search view.
+
+    Raises:
+        ConfigError: On an invalid or sealed-conflicting view, a STANDARD project in another
+            source mode, or a missing key.
+    """
+    view = search_view(project)
+    if view == "STANDARD":
+        mode = checked_mode(project)
+        if mode != STANDARD_MODE:
+            raise standard_mode_error(mode)
+        require_openalex_key(settings)
+    require_scopus_key(settings)
+    return view
+
+
 def require_command(project: Project, command: str) -> str:
     """Refuse unless the CLI ``command`` is allowed in the project's mode (Decision 3 matrix)."""
     if command not in COMMAND_MODES:
@@ -356,6 +402,7 @@ def check_transition(project: Project, from_mode: str, to_mode: str) -> None:
     """
     if from_mode == to_mode:
         return
+    _refuse_standard_leaving(project, to_mode)
     decisions = project.decisions_path
     if decisions.is_file() and decisions.read_bytes().strip():
         raise ConfigError(
@@ -379,6 +426,11 @@ def check_transition(project: Project, from_mode: str, to_mode: str) -> None:
             f"{what} {blocking[0]} blocks it (a run of any state blocks a change, and a "
             "discarded run is kept as an audit trail). To change the mode, create a new project instead."
         )
+
+
+def _refuse_standard_leaving(project: Project, to_mode: str) -> None:
+    if to_mode != STANDARD_MODE and table_view(project) == "STANDARD":
+        raise standard_mode_error(to_mode)
 
 
 def _active_registration_marker(project: Project) -> list[Path]:

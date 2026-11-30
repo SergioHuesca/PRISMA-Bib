@@ -29,9 +29,11 @@ from prismabib.capture.manifest import AbstractRunManifest, AbstractUnavailable
 from prismabib.capture.progress import CaptureProgress
 from prismabib.cli import (
     _drop_progress_events,
+    _interrupted_message,
     _print_flow,
     _render_progress,
     _reporting_errors,
+    _search_banner,
     _warn_if_inconsistent,
     app,
 )
@@ -242,6 +244,26 @@ def test_capture_progress__started_and_sealed__render_their_lines() -> None:
     render(CaptureProgress("sealed", "r1", 3, 75, 75))
 
     assert lines == ["Run r1 started.", "Run r1 sealed; Layer 0 is now immutable."]
+
+
+@pytest.mark.unit
+def test_capture_progress__standard_page__does_not_claim_a_saved_cursor() -> None:
+    lines: list[str] = []
+    render = _render_progress(lines.append)
+
+    render(CaptureProgress("page", "r", 1, 25, 1771, standard=True))
+
+    assert lines == ["  page 1 written -- 25 of 1,771 records captured"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("standard", [False, True])
+def test_search_wording__names_the_view_it_reads_in(standard: bool) -> None:
+    banner = _search_banner("demo", standard=standard)
+    assert ("STANDARD view (no cursor)" in banner) is standard
+    assert ("cursor is saved" in banner) is not standard
+    interrupted = _interrupted_message("demo", standard=standard)
+    assert ("not sealed" in interrupted) is standard
 
 
 @pytest.mark.unit

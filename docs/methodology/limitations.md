@@ -16,8 +16,10 @@ mode in `project.toml` (`[sources] mode`,
 [ADR 0042](../architecture/adr/0042-source-modes-and-openalex-as-a-primary-source.md)):
 
 - `scopus`: the Scopus Search API. The field-level cascade is refused in this mode.
-- `scopus+openalex`: the same Scopus search. OpenAlex fills missing fields of Scopus records,
-  and Scopus `STANDARD` and `META` may do so only with `--opt-in`.
+- `scopus+openalex`: the same Scopus search. OpenAlex fills missing fields of Scopus records.
+  In a `COMPLETE` project, Scopus `STANDARD` and `META` may do so only with `--opt-in`. A
+  `STANDARD` Search view runs in this mode only, and its cascade needs no opt-in. See
+  [Search view STANDARD](#search-view-standard).
 - `openalex`: an OpenAlex works search, through `prismabib openalex-search`. No Scopus search
   runs, and no Scopus key is read.
 
@@ -33,10 +35,11 @@ fill individual *fields* of a Scopus record, never add records to the search, an
 never come from a second source without a recorded label. That field-level cascade is built
 ([ADR 0028](../architecture/adr/0028-field-level-fallback-cascade.md),
 [ADR 0041](../architecture/adr/0041-field-level-provenance-and-cascade-completion.md)) and is
-off until you ask for it. `prismabib cascade <slug>` fills missing fields from OpenAlex, and
-from Scopus `STANDARD` and `META` only with `--opt-in` and an explicit `--scopus-budget`;
-`prismabib openalex <slug>` runs the OpenAlex step alone. Every value carries its source label.
-Neither command runs in mode `scopus`.
+off until you ask for it. In a `COMPLETE` project, `prismabib cascade <slug>` fills missing fields
+from OpenAlex, and from Scopus `STANDARD` and `META` only with `--opt-in` and an explicit
+`--scopus-budget`. In a `STANDARD` project it asks Scopus for RDF instead, with no opt-in.
+`prismabib openalex <slug>` runs the OpenAlex step alone, in either view. Every value carries its
+source label. Neither command runs in mode `scopus`.
 
 **Mode `openalex`: the records and their metadata are OpenAlex's.** Each record is a work that an
 `openalex-search` query returned, and its values are the ones OpenAlex gives:
@@ -136,6 +139,52 @@ If your protocol requires multi-database coverage — most methodological guidan
 you will need to run the other databases separately and merge outside prismabib. Which
 brings up the next entry.
 
+## Search view STANDARD: a recorded deviation {#search-view-standard}
+
+A project chooses its Search view when it is created: `COMPLETE` (the default) or `STANDARD`. The
+choice is stored as `[search] view` in `project.toml`, and it is fixed once a search is sealed. A
+`COMPLETE` project keeps everything on this page as it is. A `STANDARD` project exists for a key
+that can read the `STANDARD` Search view but not `COMPLETE`. Its differences from the build plan
+are recorded in [ADR 0047](../architecture/adr/0047-standard-search-view.md).
+
+What differs in a `STANDARD` project:
+
+- **Reading the search.** The search splits the query by publication year, reads each part by
+  offset, and reads a part again, up to 5 passes, until its distinct records equal the API's own
+  total. It sends no cursor. A run is sealed when its distinct records equal Scopus's own total.
+  That total is the only check; nothing outside Scopus confirms it.
+- **Abstracts.** Scopus gives no abstract in this view, so the abstract comes from OpenAlex or from
+  manual entry only. A record with neither shows the abstract as unavailable.
+- **Authors, keywords and subject areas.** The cascade asks Scopus Abstract Retrieval for RDF once
+  per record, with no opt-in. Authors, author keywords, subject areas and affiliations come from
+  that RDF. The author and keyword values carry the source `scopus-meta` at level 3.
+- **Affiliations.** Search affiliations are counted per record entry, not per institution. RDF-only
+  affiliations load without a country, so they stay out of country analyses, even when OpenAlex
+  gives a country for the record.
+- **Subject areas.** `prismabib enrich` is refused in this view. A subject-area restriction waits
+  until `prismabib cascade` has an answer for every record.
+- **Repeated entries.** Repeated reading can return one record more than once within a search.
+  Such a repeated entry is counted in the paging record. It is never a duplicate in the PRISMA
+  diagram, and it is never added to the identified count.
+
+Known limits of this view:
+
+- **One key only.** The measurements used one Scopus key in one institution. Another key may get
+  different results, and its entitlements are not checked.
+- **Offset paging was adopted without written confirmation from Elsevier.** It reverses the earlier
+  no-go on the [Scopus views](../reference/scopus-views.md) page. The terms of use were read in part
+  only. This is not legal advice. Check the current Elsevier terms before you run a `STANDARD` search.
+- **ADR 0011 difference, unresolved.** ADR 0011 says that `META` as JSON carries subject areas. The
+  measurement found none. This is not decided here.
+- **Embargo.** If the first record requested is embargoed and nothing has been answered, that
+  cascade call aborts. The next call starts with a different record.
+- **The 6,602 bound.** A result set above 6,602 records, the largest size measured, runs, but its
+  completeness was not measured. In the measured read, the largest set reached Scopus's own total
+  only after a finer re-read of one year, which this method does not do, so a set of that size may
+  stay unsealed. The reports mark such a set as beyond the measured size.
+- **No country on RDF-only affiliations.** See above.
+- **Per-entry affiliation counts.** See above.
+
 ## Registered records: a second, manual population
 
 **Current state, and deliberate.** A reviewer may register a candidate found by a manual Google
@@ -214,11 +263,17 @@ DOI collision is reported.
 This section describes the Scopus modes. In mode `openalex` the subject areas come from each
 work's primary topic, as described under Coverage.
 
-**The Search API cannot supply this data.** The Scopus Search API's `view=COMPLETE`
-response does not carry subject-area codes, so a set of records captured by `prismabib search`
-alone has none. `prismabib enrich` fetches them from the **Abstract Retrieval API** — a
-separate entitlement and a separate weekly quota, one call per record — and those sealed
+**The Search API cannot supply this data.** In a `COMPLETE` project, the Scopus Search API's
+`view=COMPLETE` response does not carry subject-area codes, so a set of records captured by
+`prismabib search` alone has none. `prismabib enrich` fetches them from the **Abstract Retrieval
+API** — a separate entitlement and a separate weekly quota, one call per record — and those sealed
 runs load into Layer 1 ([ADR 0018](../architecture/adr/0018-abstract-runs-in-layer-1.md)).
+
+In a `STANDARD` project `enrich` is refused. The cascade's RDF step supplies the subject areas
+instead, and a restriction on them waits until every record has an answer. A refused answer and a
+single 404 count as answered. Ten 404s in a row, before any record has been answered, stop the call;
+those 404s are not answered and are asked again on the next run. A malformed answer does not, and the restriction waits until it is
+answered on a later run. See [Search view STANDARD](#search-view-standard).
 
 **Enrichment must be complete, and it must precede screening.** A record that was never
 looked up carries no subject areas, so it passes the filter for exactly the same reason a
@@ -415,18 +470,20 @@ no provenance and no caption — and are your responsibility, not the store's.
 These are Scopus's, not prismabib's, and they will still be true when every stage above is
 built.
 
-- **`COMPLETE` entitlement is required.** It is granted to subscribing institutions, not to
-  personal or free API keys, and the search itself never silently drops to `STANDARD` (which
-  omits author keywords, the full author block, and abstracts). Without the entitlement the
-  search is refused. `prismabib cascade` fills the missing fields afterwards, from OpenAlex
-  and, with `--opt-in`, from Scopus `STANDARD` and `META`; nothing fills them silently.
+- **`COMPLETE` entitlement is required in a `COMPLETE` project.** It is granted to subscribing
+  institutions, not to personal or free API keys. The search never switches to `STANDARD` on its
+  own, and a refused search stays an error that names the Search view setting. In a `COMPLETE`
+  project `prismabib cascade` fills the missing fields afterwards, from OpenAlex and, with
+  `--opt-in`, from Scopus `STANDARD` and `META`; nothing fills them silently. A `STANDARD`
+  project avoids the `COMPLETE` entitlement, and it has the limits in
+  [Search view STANDARD](#search-view-standard).
 - **Index drift.** Scopus revises records retroactively. Re-running the same query months
   later can return different results. Layer 0 manifests are the mitigation: the query, the
   view, the result count and a payload hash are sealed at capture time, so a past claim
   stays provable and a change is visible as a hash difference rather than a silent one.
 - **A weekly quota** bounds how much you can capture. Captures are resumable and never
   re-fetch a page Layer 0 already holds.
-- **Index keywords are absent.** `view=COMPLETE` carries author keywords only; Scopus's
+- **Index keywords are absent.** In a `COMPLETE` project, `view=COMPLETE` carries author keywords only; Scopus's
   indexed terms live in the Abstract Retrieval API, which is not called. `record_keywords`
   therefore never contains a row of kind `"index"`.
 - **The language field is author- and publisher-supplied**, and is matched exactly against

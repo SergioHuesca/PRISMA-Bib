@@ -4,7 +4,7 @@ Reads the four ``.env`` variables via ``pydantic-settings``:
 
 ```
 SCOPUS_API_KEY=
-SCOPUS_INSTTOKEN=          # optional; required for off-campus COMPLETE view
+SCOPUS_INSTTOKEN=          # optional; required for off-campus use of the Search views
 ELSEVIER_SD_API_KEY=       # may be the same key with different entitlements
 UNPAYWALL_EMAIL=           # Stage 6 (ADR 0019): required by the Unpaywall API's
                            # own terms of use, not a credential -- see below

@@ -6,7 +6,7 @@ How to update citation counts and re-compute citation-based metrics when new dat
 
 This page will contain:
 
-- **Citation acquisition** — fetching updated citation counts from Scopus (requires Scopus COMPLETE view entitlement) (Stage 10)
+- **Citation acquisition** — fetching updated citation counts from Scopus (requires the Scopus entitlement for the project's Search view; not built yet) (Stage 10)
 - **Incremental refresh** — updating citation data without re-screening records (append new Layer 0, merge into Layer 1) (Stage 10)
 - **Citation metrics** — which bibliometric metrics depend on citation data (citation percentiles, h-index, citations per year) and what changes when citations are refreshed (Stage 10)
 - **Figures and tables that change** — which Layer 3 outputs are regenerated after citation refresh (Stage 10)

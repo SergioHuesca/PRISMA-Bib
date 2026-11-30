@@ -87,9 +87,10 @@ class FieldDiagnostic:
     Not a load-time error -- the rule may be correct for the next corpus,
     and refusing it would make rule files un-shareable between reviews. The
     live corpus is the canonical example: the Scopus Search API's
-    ``view=COMPLETE`` response never carries indexed keywords, so any rule
-    referencing ``index_keywords`` matches nothing there, silently, forever
-    -- valid, and worth surfacing in the coverage report.
+    ``view=COMPLETE`` response never carries indexed keywords, so in a COMPLETE
+    project any rule referencing ``index_keywords`` matches nothing there,
+    silently, forever -- valid, and worth surfacing in the coverage report. (A
+    STANDARD project gets them from the cascade at level 3.)
 
     Attributes:
         dimension: The rule file's declared dimension.

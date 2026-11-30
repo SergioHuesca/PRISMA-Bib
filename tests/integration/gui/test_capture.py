@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -469,3 +470,49 @@ def test_screen__headless_build__every_control_is_labelled(tmp_path: Path) -> No
     step = build_capture_step(project)
     assert unlabelled_controls(step) == []
     assert "Capture" in _text(step)
+
+
+# -- unfinished runs: with no page, and in the other Search view (#494) -------------------------
+
+
+def _unfinished(project: Project, *, view: str, pages: int) -> Path:
+    run = project.raw_dir / "20260101T000000Z-aaaaaa"
+    run.mkdir(parents=True)
+    names = [f"page-{i:04d}.jsonl" for i in range(pages)]
+    for name in names:
+        (run / name).write_text("{}\n", encoding="utf-8")
+    (run / "cursor.json").write_text(
+        json.dumps(
+            {
+                "query": build_query_for_project(project),
+                "view": view,
+                "endpoint": _URL,
+                "started_at": "2026-11-01T00:00:00Z",
+                "payload_files": names,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run
+
+
+def test_capture_status__unfinished_run_without_a_page__is_not_shown(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _unfinished(project, view="COMPLETE", pages=0)
+
+    assert cl.capture_status(project).state is S.NOT_STARTED
+
+
+def test_capture__unfinished_run_in_the_other_view__shows_the_refusal_message(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    run = _unfinished(project, view="STANDARD", pages=1)
+    with respx.mock:
+        route = respx.get(_URL).mock(side_effect=Stub())
+        _start(project)
+        status = _finish(project)
+
+    assert route.call_count == 0
+    assert "unfinished search run in the STANDARD view" in status.message
+    assert status.state is S.DISCARDED and status.run_id == run.name

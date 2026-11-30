@@ -25,10 +25,15 @@ from prismabib.asjc import KNOWN_ABBREVS
 from prismabib.errors import ConfigError, ValidationError
 from prismabib.project import Criteria, Project
 from prismabib.query import build_query, validate_openalex_search
+from prismabib.search_view import is_standard
 
 SUBJECT_AREA_CHOICES: Final = tuple(sorted(KNOWN_ABBREVS))
 ENRICHMENT_REASON: Final = (
     "Restricting by subject area with Scopus needs Enrichment, which this version does not offer."
+)
+STANDARD_SUBJECT_REASON: Final = (
+    "In a STANDARD project the subject areas come from the cascade, which needs a sealed "
+    "search. Seal a search first, then set them on the Criteria screen."
 )
 _PART_SEPARATOR: Final = " + "
 _DEFAULT_FIELDS: Final = ["TITLE-ABS-KEY"]
@@ -48,6 +53,11 @@ class QueryInputs:
     unparsed_search: str | None = None
     #: Why a file could not be read into the form, in the library's words.
     load_problem: str | None = None
+
+
+def subject_areas_reason(project: Project) -> str:
+    """Why a Scopus project cannot set subject areas on this form (#490 Decision 27)."""
+    return STANDARD_SUBJECT_REASON if is_standard(project) else ENRICHMENT_REASON
 
 
 def group_to_chip(group: list[str]) -> str:
@@ -192,7 +202,7 @@ def field_errors(project: Project, inputs: QueryInputs) -> dict[str, str]:
         errors["years"] = "Enter both the first and the last year."
     scopus = mode != "openalex"
     if scopus and inputs.subject_areas:
-        errors["subject_areas"] = ENRICHMENT_REASON
+        errors["subject_areas"] = subject_areas_reason(project)
     if "years" not in errors:
         try:
             text = _criteria_text(project, inputs, with_subjects=not scopus)
