@@ -13,7 +13,7 @@ from prismabib.errors import StoreError
 from prismabib.report.standard import rdf_completed
 from tests.store_helpers import write_sealed_rdf_run
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 _ANSWER = (
     b"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "

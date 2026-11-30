@@ -16,7 +16,7 @@ from prismabib.sources.ratelimit import RateLimiter
 from prismabib.sources.scopus import ScopusClient
 from tests.paging_service import FakeScopus
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 runner = CliRunner()
 

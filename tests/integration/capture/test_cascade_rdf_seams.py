@@ -40,7 +40,7 @@ from prismabib.sources.scopus import RDF_MEDIA_TYPE
 from prismabib.store.load import _load_rdf_cascade_run
 from tests.store_helpers import make_entry, write_sealed_rdf_run, write_sealed_run
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 _FIX = Path(__file__).resolve().parents[2] / "fixtures" / "scopus_rdf"
 _BODY = (_FIX / "abstract_meta_no_doi_two_authors_two_affiliations_keywords.rdf").read_bytes()

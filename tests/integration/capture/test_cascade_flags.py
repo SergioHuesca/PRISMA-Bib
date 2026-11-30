@@ -10,7 +10,7 @@ from prismabib.capture.cascade_commands import _check_flags
 from prismabib.errors import ValidationError
 from prismabib.project import Project
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)

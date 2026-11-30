@@ -9,7 +9,7 @@ import pytest
 from prismabib.capture.cascade_commands import run_cascade
 from prismabib.project import Project
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)
