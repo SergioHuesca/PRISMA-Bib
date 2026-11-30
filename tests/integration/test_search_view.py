@@ -185,8 +185,11 @@ def test_run_search__standard_without_openalex_key__refused_before_any_request(
 ) -> None:
     project = _project(tmp_path, "STANDARD")
     route = respx.route().respond(500)
-    with pytest.raises(ConfigError, match="OPENALEX_API_KEY"):
-        run_search(project, query=_QUERY, settings=_settings(openalex=False))
+    try:
+        with pytest.raises(ConfigError, match="OPENALEX_API_KEY"):
+            run_search(project, query=_QUERY, settings=_settings(openalex=False))
+    finally:  # also when the refusal is gone and the request raised something else
+        assert route.call_count == 0, "a request was sent"
     _assert_nothing_sent(project, route)
 
 
@@ -197,8 +200,11 @@ def test_run_search__standard_in_mode_scopus__refused_before_any_request(
     project = _project(tmp_path, None, "scopus")
     _set_view_by_hand(project, '\n[search]\nview = "STANDARD"\n')
     route = respx.route().respond(500)
-    with pytest.raises(ConfigError, match=r"scopus\+openalex"):
-        run_search(project, query=_QUERY, settings=_settings())
+    try:
+        with pytest.raises(ConfigError, match=r"scopus\+openalex"):
+            run_search(project, query=_QUERY, settings=_settings())
+    finally:  # also when the refusal is gone and the request raised something else
+        assert route.call_count == 0, "a request was sent"
     _assert_nothing_sent(project, route)
 
 

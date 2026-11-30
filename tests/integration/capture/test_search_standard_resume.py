@@ -128,6 +128,25 @@ def test_search__a_changed_total_in_the_recount__discards_the_run_and_keeps_its_
     assert not is_sealed(first)
 
 
+def test_search__a_changed_total_on_the_whole_query_alone__discards_the_run(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    service = FakeScopus(dict(_ONE_PART))
+    with respx.mock:
+        service.install(_URL)
+        with pytest.raises(CaptureCancelledError):
+            _run(project, _cancel_after(service, 1))
+        (run_dir,) = _dirs(project)
+        service.lies = {_QUERY: 61}  # only the whole query's count changes; the part still says 60
+        pages_before = len(service.pages)
+        with pytest.raises(RunDiscardedError, match="61"):
+            _run(project)
+        assert len(service.pages) == pages_before  # the recount stopped it before any page
+    assert _state(run_dir)["discarded"] is True
+    assert _QUERY in _state(run_dir)["discard_reason"]
+
+
 def test_search__a_changed_total_on_a_page__discards_the_run(tmp_path: Path) -> None:
     project = _project(tmp_path)
     service = FakeScopus(dict(_ONE_PART))
