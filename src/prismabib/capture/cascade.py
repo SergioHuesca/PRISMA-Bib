@@ -412,9 +412,14 @@ def held_scopus_ids(project: Project) -> set[str]:
 
 
 def _answered_before(sealed: list[CascadeRequest], progress: _Progress) -> bool:
-    """Whether ``sealed`` requests or the run hold an answer, not counting the run's open 404 streak."""
-    unbroken = progress.requests[: len(progress.requests) - progress.not_found_streak]
-    return any(o.outcome in HELD_OUTCOMES for r in [*sealed, *unbroken] for o in r.outcomes)
+    """Whether a sealed run or this run holds a ``value`` or ``absent`` answer.
+
+    A 404, held or not, is never an answer by itself: only a 404 in a run that also has a value
+    or absent answer is covered, and then that answer is what counts.
+    """
+    return any(
+        o.outcome in _ANSWERED_IN_CALL for r in [*sealed, *progress.requests] for o in r.outcomes
+    )
 
 
 def _retract_404s(run_dir: Path, progress: _Progress, count: int) -> None:

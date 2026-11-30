@@ -53,3 +53,10 @@ def test_answered_before__404s_broken_by_a_value__stay_held() -> None:
 def test_answered_before__a_sealed_run_answer__counts() -> None:
     assert _answered_before([_request("value")], _progress())
     assert not _answered_before([_request("refused", 403)], _progress())
+
+
+def test_answered_before__a_sealed_run_of_only_404s__is_not_an_answer() -> None:
+    not_found = _request("not_found", 404)
+
+    assert not _answered_before([not_found, not_found], _progress())
+    assert _answered_before([not_found, _request("absent")], _progress())

@@ -764,3 +764,31 @@ def test_resumable_rdf_run__a_corrupt_progress_file__is_a_project_error_naming_i
         resumable_rdf_run(project)
 
     assert run.name in str(caught.value)
+
+
+def test_capture_rdf_cascade__a_sealed_run_of_only_404s__does_not_stop_the_next_breaker(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    ids = _many(30)
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(404)
+
+    first = capture_rdf_cascade(
+        project,
+        scopus_ids=ids[:5],
+        request_cap=5,
+        settings=Settings(_env_file=None, scopus_api_key=_KEY),
+        transport=httpx.MockTransport(handler),
+        rate_limiter=RateLimiter(rate=1e6),
+    )
+    assert first is not None and len(asked) == 5  # sealed by the cap, only 404s
+
+    asked.clear()
+    with pytest.raises(EntitlementError, match="404"):
+        _capture(project, handler, ids[5:])
+
+    assert len(asked) == CONSECUTIVE_NOT_FOUND_LIMIT
