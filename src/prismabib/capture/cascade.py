@@ -470,13 +470,15 @@ def _ask_rdf(
     cap: int | None,
     *,
     answered: bool,
+    held: bool,
     cancel: threading.Event | None = None,
     notify: Callable[[CascadeProgress], None] = lambda _: None,
 ) -> None:
     """One request per id until the call's own cap, the weekly quota or a cancel stops it.
 
-    ``answered``: the project already holds an answer. A 401 or 403 on the call's first request
-    then does not abort it, and neither do ten 404s in a row (#490 Decision 24, as in ``enrich``).
+    ``held``: the project holds a ``value``, ``absent`` or ``not_found`` answer: a 401 or 403 on
+    the call's first request then does not abort it. ``answered``: it holds a ``value`` or
+    ``absent`` one, and ten 404s in a row then do not stop it (#490 Decision 24).
     ``cancel`` is checked before each request; ``notify`` hears of each request once answered.
 
     Raises:
@@ -493,7 +495,7 @@ def _ask_rdf(
             return
         _check_cancel(cancel)
         recorder.identifiers = [ident]
-        if not _request_rdf(client, ident, may_abort=n == 0 and not answered):
+        if not _request_rdf(client, ident, may_abort=n == 0 and not held):
             progress.stop_reason = "quota"
             return
         notify(CascadeProgress(n + 1, len(ids)))
@@ -589,6 +591,7 @@ def capture_rdf_cascade(
                 ids,
                 request_cap,
                 answered=_answered_before(sealed_rdf_requests(project), progress),
+                held=bool(held_scopus_ids(project)),
                 cancel=cancel,
                 notify=on_progress or (lambda _: None),
             )

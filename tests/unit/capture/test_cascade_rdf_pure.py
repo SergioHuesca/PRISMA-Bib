@@ -163,7 +163,7 @@ def _ask(
 ) -> _Client:
     client = _Client(progress, script)
     recorder = SimpleNamespace(progress=progress, run_dir=None, identifiers=[])
-    _ask_rdf(client, cast("_Recorder", recorder), ids, cap, answered=answered)  # type: ignore[arg-type]
+    _ask_rdf(client, cast("_Recorder", recorder), ids, cap, answered=answered, held=answered)  # type: ignore[arg-type]
     return client
 
 

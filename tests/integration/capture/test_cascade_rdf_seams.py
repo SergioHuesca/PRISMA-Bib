@@ -525,7 +525,9 @@ def test_ask_rdf__the_cap_is_checked_before_each_request_on_responses_not_record
     progress = _Progress(fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC))
     client = _CountingClient(progress, cost)
 
-    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], cap, answered=False)  # type: ignore[arg-type]
+    _ask_rdf(
+        client, _recorder(progress, tmp_path), ["1", "2", "3"], cap, answered=False, held=False
+    )  # type: ignore[arg-type]
 
     assert (len(client.asked), progress.stop_reason) == (asked, stop)
 
@@ -536,7 +538,7 @@ def test_ask_rdf__earlier_calls_responses_of_a_resumed_run_do_not_count(tmp_path
     )
     client = _CountingClient(progress)
 
-    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], 2, answered=False)  # type: ignore[arg-type]
+    _ask_rdf(client, _recorder(progress, tmp_path), ["1", "2", "3"], 2, answered=False, held=False)  # type: ignore[arg-type]
 
     assert len(client.asked) == 2 and progress.responses_seen == 52
 
@@ -583,7 +585,7 @@ class _Scripted:
 def _ask(tmp_path: Path, ids: list[str], script: dict[str, Any], *, answered: bool) -> _Scripted:
     progress = _Progress(fallback_opt_in=False, started_at=datetime(2026, 1, 1, tzinfo=UTC))
     client = _Scripted(progress, script)
-    _ask_rdf(client, _recorder(progress, tmp_path), ids, None, answered=answered)  # type: ignore[arg-type]
+    _ask_rdf(client, _recorder(progress, tmp_path), ids, None, answered=answered, held=answered)  # type: ignore[arg-type]
     return client
 
 
@@ -618,7 +620,7 @@ def test_ask_rdf__ten_404s_in_a_row_with_nothing_answered__stop_and_become_refus
     client = _Scripted(progress, dict.fromkeys(ids, 404))
 
     with pytest.raises(EntitlementError, match="404"):
-        _ask_rdf(client, _recorder(progress, tmp_path), ids, None, answered=False)  # type: ignore[arg-type]
+        _ask_rdf(client, _recorder(progress, tmp_path), ids, None, answered=False, held=False)  # type: ignore[arg-type]
 
     assert len(client.asked) == CONSECUTIVE_NOT_FOUND_LIMIT
     assert {r.outcomes[0].outcome for r in progress.requests} == {"refused"}
@@ -792,3 +794,25 @@ def test_capture_rdf_cascade__a_sealed_run_of_only_404s__does_not_stop_the_next_
         _capture(project, handler, ids[5:])
 
     assert len(asked) == CONSECUTIVE_NOT_FOUND_LIMIT
+
+
+def test_capture_rdf_cascade__a_sealed_run_of_only_not_found__lets_a_first_403_continue(
+    tmp_path: Path,
+) -> None:
+    """Decision 24: for the 401/403 abort, not_found in a sealed run is an answer."""
+    project = _project(tmp_path)
+    ids = _many(8)
+    first = capture_rdf_cascade(
+        project,
+        scopus_ids=ids[:3],
+        request_cap=3,
+        settings=Settings(_env_file=None, scopus_api_key=_KEY),
+        transport=httpx.MockTransport(lambda r: httpx.Response(404)),
+        rate_limiter=RateLimiter(rate=1e6),
+    )
+    assert first is not None
+
+    manifest = _capture(project, lambda r: httpx.Response(403), ids[3:])
+
+    assert [r.http_status for r in manifest.requests] == [403] * 5
+    assert {r.outcomes[0].outcome for r in manifest.requests} == {"refused"}
