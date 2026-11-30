@@ -44,7 +44,7 @@ from prismabib.gui.service import Session, write_operation
 from prismabib.openalex_map import ClassificationRefusal
 from prismabib.prisma.flow import FlowCounts, compute_flow_counts
 from prismabib.project import Project
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 from prismabib.source_mode import command_refusal, require_command
 from prismabib.user_settings import load_settings
 
@@ -214,7 +214,7 @@ def _standard_options(
     project: Project, cancel: threading.Event, report: Any, user_file: Path | None
 ) -> dict[str, Any]:
     """What only a STANDARD cascade gets: the saved keys, the cancel event and structured progress."""
-    if search_view(project) != "STANDARD":
+    if not is_standard(project):
         return {}
     settings = load_settings(km.project_env_file(project), user_file)
     return {"settings": settings, "cancel": cancel, "on_progress": report}

@@ -13,7 +13,7 @@ from prismabib.capture.cascade import HELD_OUTCOMES, sealed_rdf_requests
 from prismabib.capture.cascade_rdf import search_scopus_ids
 from prismabib.capture.manifest import CascadeRequest
 from prismabib.project import Project
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 from prismabib.store.db import connect
 
 
@@ -45,7 +45,7 @@ def count_without_abstract(project: Project) -> int:
 
 def screening_warnings(project: Project) -> ScreeningWarnings | None:
     """The counts for a STANDARD project with a built store; ``None`` for any other view."""
-    if search_view(project) != "STANDARD":
+    if not is_standard(project):
         return None
     missed = unprocessed(search_scopus_ids(project), sealed_rdf_requests(project))
     return ScreeningWarnings(len(missed), count_without_abstract(project))

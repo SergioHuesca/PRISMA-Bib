@@ -67,8 +67,9 @@ from prismabib.capture.registrations import (
 )
 from prismabib.capture.search_cap import SearchStoppedError, refuse_cap_on_complete
 from prismabib.capture.search_plan import dry_run_plan, format_plan
-from prismabib.capture.search_standard import capture_standard_search, standard_summary
-from prismabib.capture.writer import capture_search, check_search_can_start
+from prismabib.capture.search_run import run_search
+from prismabib.capture.search_standard import standard_summary
+from prismabib.capture.writer import check_search_can_start
 from prismabib.config import ProjectsRootSettings
 from prismabib.credentials import credentials_app, openalex_key_missing
 from prismabib.errors import (
@@ -94,7 +95,7 @@ from prismabib.report.export import ExportResult, export_project
 from prismabib.report.fill import fill_manuscript
 from prismabib.report.methods import orphaned_decisions_text
 from prismabib.screening.standard_warnings import screening_warnings, warning_lines
-from prismabib.search_view import SearchView, search_view
+from prismabib.search_view import SearchView, is_standard, search_view
 from prismabib.source_commands import register_source_commands
 from prismabib.source_mode import SourceMode, git_user_name, require_command
 from prismabib.store.load import StoreStats, build_store
@@ -289,7 +290,7 @@ def _check_view_of_existing(project: Project, asked: _Views | None) -> None:
 
 def _echo_standard_view(project: Project) -> None:
     """Name the Search view at ``init`` only when it is not the default (no new line for COMPLETE)."""
-    if search_view(project) == "STANDARD":
+    if is_standard(project):
         _echo("Search view: STANDARD (fixed once a search is sealed; edit [search] before that)")
 
 
@@ -579,7 +580,7 @@ def search(
                 _echo(line)
             return
         check_search_can_start(project)  # every refusal that needs no request comes first
-        standard = search_view(project) == "STANDARD"
+        standard = is_standard(project)
 
         _echo_err(f"Capturing Scopus for project {slug!r} into {project.raw_dir}")
         _echo_err(_search_banner(slug, standard=standard))
@@ -587,8 +588,8 @@ def search(
 
         try:
             with _capture_progress(_echo_err) as on_progress:
-                manifest = _capture(
-                    project, standard=standard, on_progress=on_progress, cap=scopus_budget
+                manifest = run_search(
+                    project, on_progress=on_progress, on_plan=_echo_plan, max_requests=scopus_budget
                 )
         except KeyboardInterrupt:
             _echo_err()
@@ -614,21 +615,6 @@ def _search_banner(slug: str, *, standard: bool) -> str:
     )
 
 
-def _capture(
-    project: Project,
-    *,
-    standard: bool,
-    on_progress: Callable[[CaptureProgress], None],
-    cap: int | None,
-) -> RunManifest:
-    """Run the capture of the project's Search view; a STANDARD one prints its plan first."""
-    if standard:
-        return capture_standard_search(
-            project, on_progress=on_progress, on_plan=_echo_plan, max_requests=cap
-        )
-    return capture_search(project, on_progress=on_progress)
-
-
 def _echo_plan(plan: SplitPlan) -> None:
     for line in format_plan(plan):
         _echo_err(line)
@@ -652,7 +638,7 @@ def _print_manifest(manifest: RunManifest, *, slug: str, raw_dir: Path) -> None:
     """Print the sealed run's manifest as a short provenance summary.
 
     Args:
-        manifest: The manifest :func:`capture_search` returned.
+        manifest: The manifest the search returned.
         slug: The project slug, used for the next-step hint.
         raw_dir: The project's Layer 0 directory.
     """

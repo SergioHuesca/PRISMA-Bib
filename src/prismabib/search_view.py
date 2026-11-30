@@ -106,3 +106,12 @@ def standard_mode_error(mode: str) -> ConfigError:
         f"Search view STANDARD works only in sources mode {STANDARD_MODE!r}, not {mode!r}: it "
         "reads Scopus and fills the rest from OpenAlex."
     )
+
+
+def is_standard(project: Project) -> bool:
+    """Whether the project's Search view is STANDARD (validated like :func:`search_view`).
+
+    Raises:
+        ConfigError: As :func:`search_view` does.
+    """
+    return search_view(project) == "STANDARD"

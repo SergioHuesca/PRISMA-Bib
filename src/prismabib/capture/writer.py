@@ -5,8 +5,9 @@ drives :class:`~prismabib.sources.scopus.ScopusClient` end to end for one
 Boolean query and writes ``raw/<run_id>/page-0000.jsonl``,
 ``page-0001.jsonl``, ... plus ``raw/<run_id>/manifest.json`` (S02-AC1).
 
-This module is the COMPLETE search, by cursor. A STANDARD project's search is sent
-to :func:`prismabib.capture.search_standard.capture_standard_search` (offset paging, no
+This module is the COMPLETE search, by cursor. A STANDARD project's search is
+:func:`prismabib.capture.search_run.run_search`, which calls
+:func:`prismabib.capture.search_standard.capture_standard_search` (offset paging, no
 cursor); the sealing rules below hold for both.
 
 **How "persisted verbatim before parsing" (§2.2 line 102) is actually
@@ -101,7 +102,6 @@ surface is unchanged.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import shutil
@@ -109,7 +109,6 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ParamSpec, cast
 
 import structlog
 from pydantic import BaseModel
@@ -127,17 +126,12 @@ from prismabib.capture.layout import (
 )
 from prismabib.capture.manifest import RunManifest
 from prismabib.capture.progress import CaptureProgress
-from prismabib.config import Settings, require_openalex_key, require_scopus_key
+from prismabib.config import Settings
 from prismabib.errors import CaptureCancelledError, ConfigError, ValidationError
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
-from prismabib.search_view import (
-    STANDARD_MODE,
-    SearchView,
-    search_view,
-    standard_mode_error,
-)
-from prismabib.source_mode import checked_mode, require_capability
+from prismabib.search_view import is_standard
+from prismabib.source_mode import require_capability, require_search_view_ready
 from prismabib.sources.cache import HttpCache
 from prismabib.sources.scopus import (
     JsonDict,
@@ -147,8 +141,6 @@ from prismabib.sources.scopus import (
 )
 
 logger = structlog.get_logger(__name__)
-
-_P = ParamSpec("_P")
 
 _META_SUFFIX = ".meta.json"
 _CURSOR_FILENAME = "cursor.json"
@@ -178,6 +170,36 @@ class PartProgress(BaseModel):
 
     passes_done: int = 0
     next_offset: int = 0
+
+
+class PassEntry(BaseModel):
+    """One finished pass of a STANDARD part, as the paging record lists it."""
+
+    part: int
+    pass_number: int
+    sort: str | None
+    entries_read: int
+    new: int
+    repeated: int
+    distinct: int
+
+
+class RefusedRequest(BaseModel):
+    """A request the service refused (401 or 403): what was asked and what it answered."""
+
+    query: str | None = None
+    start: int | None = None
+    sort: str | None = None
+    error: str
+    message: str
+
+
+class NoEidPage(BaseModel):
+    """A page that held an entry with no EID: where it was and how many entries it held."""
+
+    query: str
+    start: int
+    entries: int
 
 
 class _CursorState(BaseModel):
@@ -216,10 +238,10 @@ class _CursorState(BaseModel):
     #: finished passes; why the run was discarded; refused requests; pages with an entry lacking an EID.
     pages: list[StoredPage] = []
     progress: list[PartProgress] = []
-    pass_log: list[dict[str, Any]] = []
+    pass_log: list[PassEntry] = []
     discard_reason: str | None = None
-    refused: list[dict[str, Any]] = []
-    no_eid: list[dict[str, Any]] = []
+    refused: list[RefusedRequest] = []
+    no_eid: list[NoEidPage] = []
 
 
 def _load_cursor_state(cursor_path: Path) -> _CursorState:
@@ -433,27 +455,6 @@ def _entry_count(page: JsonDict) -> int | None:
     return len(entries) if isinstance(entries, list) else None
 
 
-def _require_search_view_ready(project: Project, settings: Settings) -> SearchView:
-    """Refuse an invalid Search view, and a STANDARD search that cannot run, before any request.
-
-    A STANDARD search needs the source mode scopus+openalex and both keys.
-
-    Returns:
-        The project's Search view.
-
-    Raises:
-        ConfigError: On an invalid or sealed-conflicting view, or any STANDARD refusal.
-    """
-    view = search_view(project)
-    if view == "STANDARD":
-        mode = checked_mode(project)
-        if mode != STANDARD_MODE:
-            raise standard_mode_error(mode)
-        require_openalex_key(settings)
-        require_scopus_key(settings)
-    return view
-
-
 def check_search_can_start(
     project: Project, settings: Settings | None = None, query: str | None = None
 ) -> str:
@@ -471,8 +472,7 @@ def check_search_can_start(
     """
     require_capability(project, "scopus_search")
     settings = settings or Settings()
-    view = _require_search_view_ready(project, settings)
-    require_scopus_key(settings)  # before any run directory exists or request is made
+    view = require_search_view_ready(project, settings)  # the keys, before any request or directory
     resolved = query if query is not None else build_query_for_project(project)
     endpoint = ScopusClient.SEARCH_ENDPOINT
     if _find_resumable_run(project.raw_dir, query=resolved, view=view, endpoint=endpoint) is None:
@@ -480,27 +480,19 @@ def check_search_can_start(
     return resolved
 
 
-def _by_search_view(
-    complete: Callable[_P, RunManifest],
-) -> Callable[_P, RunManifest]:
-    """Send a STANDARD project's search to its own reader; ``complete`` is the cursor search.
+def _require_cursor_view(project: Project) -> None:
+    """Refuse a STANDARD project: its search is :func:`~prismabib.capture.search_run.run_search`.
 
-    Not a branch inside :func:`capture_search`: that function's complexity may only shrink.
-    The import is local because the STANDARD module builds on this one.
+    Raises:
+        ConfigError: If the project's Search view is STANDARD (no COMPLETE request is ever sent).
     """
-
-    @functools.wraps(complete)
-    def dispatch(*args: Any, **kwargs: Any) -> RunManifest:
-        if search_view(args[0]) == "STANDARD":
-            from prismabib.capture.search_standard import capture_standard_search
-
-            return capture_standard_search(*args, **kwargs)
-        return complete(*args, **kwargs)
-
-    return cast("Callable[_P, RunManifest]", dispatch)
+    if is_standard(project):
+        raise ConfigError(
+            "capture_search reads by cursor, which a STANDARD project's key cannot use; run "
+            "the search with prismabib.capture.search_run.run_search. Nothing was requested."
+        )
 
 
-@_by_search_view
 def capture_search(
     project: Project,
     *,
@@ -563,7 +555,7 @@ def capture_search(
             never occur through this function's own code paths, since
             :func:`_find_resumable_run` never selects a sealed directory.
     """
-    require_capability(project, "scopus_search")  # also inside check_search_can_start
+    _require_cursor_view(project)
     notify = on_progress or (lambda _p: None)
     settings = settings or Settings()
     resolved_query = check_search_can_start(project, settings, query)

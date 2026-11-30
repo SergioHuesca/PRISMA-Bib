@@ -2,7 +2,7 @@
 
 Starting needs an explicit confirmation that follows a size check of the query as it is now.
 The capture runs on the Project's task runner (:mod:`prismabib.gui.tasks`). Nothing here deletes
-or overwrites a Sealed run: the only writes are ``capture_search`` (which seals a new run or
+or overwrites a Sealed run: the only writes are ``run_search`` (which seals a new run or
 resumes an unsealed one) and the library's ``discard_run`` (which marks an unsealed run).
 """
 
@@ -18,11 +18,11 @@ from typing import Any, Final
 from prismabib.capture.discard import discard_run
 from prismabib.capture.layout import CACHE_DIRNAME, NON_RUN_DIRNAMES, is_sealed
 from prismabib.capture.progress import CaptureProgress
+from prismabib.capture.search_run import run_search
 from prismabib.capture.search_standard import read_paging_record
 from prismabib.capture.writer import (  # pyright: ignore[reportPrivateUsage]
     _CURSOR_FILENAME,
     _load_cursor_state,
-    capture_search,
 )
 from prismabib.errors import StoreError, ValidationError
 from prismabib.gui import keys_model as km
@@ -30,7 +30,7 @@ from prismabib.gui import tasks
 from prismabib.gui.service import ErrorClass, Session, translate, write_operation
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 from prismabib.user_settings import load_settings
 
 TASK_NAME: Final = "The Scopus capture"
@@ -86,7 +86,7 @@ def standard_state_text() -> dict[CaptureState, str]:
 
 def state_texts(project: Project) -> dict[CaptureState, str]:
     """The state texts of a Scopus project's capture screen, by its Search view."""
-    return standard_state_text() if search_view(project) == "STANDARD" else STATE_TEXT
+    return standard_state_text() if is_standard(project) else STATE_TEXT
 
 
 @dataclass(frozen=True)
@@ -250,7 +250,7 @@ def start_capture(session: Session, *, confirmed: bool, user_file: Path | None =
     settings = load_settings(km.project_env_file(project), user_file)
 
     def work(cancel: threading.Event, report: Any) -> object:
-        return capture_search(project, cancel=cancel, on_progress=report, settings=settings)
+        return run_search(project, cancel=cancel, on_progress=report, settings=settings)
 
     tasks.runner_for(project).start(TASK_NAME, work)
 

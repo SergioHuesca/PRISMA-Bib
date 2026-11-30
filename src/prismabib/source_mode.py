@@ -26,12 +26,20 @@ from prismabib.capture.layout import (
     OPENALEX_SEARCH_DIRNAME,
     atomic_write_bytes,
 )
+from prismabib.config import require_openalex_key, require_scopus_key
 from prismabib.errors import ConfigError
 from prismabib.ids import MonotonicUlidFactory
 from prismabib.log import AppendOnlyLog
-from prismabib.search_view import STANDARD_MODE, standard_mode_error, table_view
+from prismabib.search_view import (
+    STANDARD_MODE,
+    SearchView,
+    search_view,
+    standard_mode_error,
+    table_view,
+)
 
 if TYPE_CHECKING:
+    from prismabib.config import Settings
     from prismabib.project import Project
 
 SourceMode = Literal["scopus", "scopus+openalex", "openalex"]
@@ -318,6 +326,29 @@ def require_complete_view(project: Project, command: str) -> None:
             "[search] view). Its subject areas come from the Scopus RDF cascade: run "
             f"`prismabib cascade {project.slug}` instead."
         )
+
+
+def require_search_view_ready(project: Project, settings: Settings) -> SearchView:
+    """Refuse an invalid Search view and a search that lacks its keys, before any request.
+
+    A STANDARD search needs the source mode scopus+openalex and both keys; every search needs
+    the Scopus key. Run once per search, here and nowhere else.
+
+    Returns:
+        The project's Search view.
+
+    Raises:
+        ConfigError: On an invalid or sealed-conflicting view, a STANDARD project in another
+            source mode, or a missing key.
+    """
+    view = search_view(project)
+    if view == "STANDARD":
+        mode = checked_mode(project)
+        if mode != STANDARD_MODE:
+            raise standard_mode_error(mode)
+        require_openalex_key(settings)
+    require_scopus_key(settings)
+    return view
 
 
 def require_command(project: Project, command: str) -> str:

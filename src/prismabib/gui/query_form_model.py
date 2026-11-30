@@ -25,7 +25,7 @@ from prismabib.asjc import KNOWN_ABBREVS
 from prismabib.errors import ConfigError, ValidationError
 from prismabib.project import Criteria, Project
 from prismabib.query import build_query, validate_openalex_search
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 
 SUBJECT_AREA_CHOICES: Final = tuple(sorted(KNOWN_ABBREVS))
 ENRICHMENT_REASON: Final = (
@@ -57,7 +57,7 @@ class QueryInputs:
 
 def subject_areas_reason(project: Project) -> str:
     """Why a Scopus project cannot set subject areas on this form (#490 Decision 27)."""
-    return STANDARD_SUBJECT_REASON if search_view(project) == "STANDARD" else ENRICHMENT_REASON
+    return STANDARD_SUBJECT_REASON if is_standard(project) else ENRICHMENT_REASON
 
 
 def group_to_chip(group: list[str]) -> str:

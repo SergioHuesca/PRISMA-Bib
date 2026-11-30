@@ -14,7 +14,7 @@ import respx
 from typer.testing import CliRunner
 
 from prismabib import source_mode as sm
-from prismabib.capture.writer import capture_search
+from prismabib.capture.search_run import run_search
 from prismabib.cli import app
 from prismabib.config import Settings
 from prismabib.errors import AuthError, ConfigError
@@ -180,49 +180,49 @@ def _assert_nothing_sent(project: Project, route: respx.Route) -> None:
 
 
 @respx.mock
-def test_capture_search__standard_without_openalex_key__refused_before_any_request(
+def test_run_search__standard_without_openalex_key__refused_before_any_request(
     tmp_path: Path,
 ) -> None:
     project = _project(tmp_path, "STANDARD")
     route = respx.route().respond(500)
     with pytest.raises(ConfigError, match="OPENALEX_API_KEY"):
-        capture_search(project, query=_QUERY, settings=_settings(openalex=False))
+        run_search(project, query=_QUERY, settings=_settings(openalex=False))
     _assert_nothing_sent(project, route)
 
 
 @respx.mock
-def test_capture_search__standard_in_mode_scopus__refused_before_any_request(
+def test_run_search__standard_in_mode_scopus__refused_before_any_request(
     tmp_path: Path,
 ) -> None:
     project = _project(tmp_path, None, "scopus")
     _set_view_by_hand(project, '\n[search]\nview = "STANDARD"\n')
     route = respx.route().respond(500)
     with pytest.raises(ConfigError, match=r"scopus\+openalex"):
-        capture_search(project, query=_QUERY, settings=_settings())
+        run_search(project, query=_QUERY, settings=_settings())
     _assert_nothing_sent(project, route)
 
 
 @respx.mock
 @pytest.mark.parametrize("mode", [None, "scopus+openalex"])
-def test_capture_search__standard_passes_setup__goes_on_to_count_in_the_standard_view(
+def test_run_search__standard_passes_setup__goes_on_to_count_in_the_standard_view(
     tmp_path: Path, mode: str | None
 ) -> None:
     """No source setting counts as scopus+openalex; the first request is a STANDARD count (#496)."""
     project = _project(tmp_path, "STANDARD", mode)
     route = respx.route().respond(401, json={"service-error": {"status": {"statusText": "no"}}})
     with pytest.raises(AuthError, match="Search view setting"):
-        capture_search(project, query=_QUERY, settings=_settings())
+        run_search(project, query=_QUERY, settings=_settings())
     assert [c.request.url.params["view"] for c in route.calls] == ["STANDARD"]
     assert not project.raw_dir.exists() or not any(project.raw_dir.iterdir())
 
 
 @respx.mock
-def test_capture_search__sealed_run_of_the_other_view__is_refused(tmp_path: Path) -> None:
+def test_run_search__sealed_run_of_the_other_view__is_refused(tmp_path: Path) -> None:
     project = _project(tmp_path, "STANDARD")
     _run(project, "20260101T000000Z-aaaaaaaa", view="COMPLETE", sealed=True)
     route = respx.route().respond(500)
     with pytest.raises(ConfigError, match="sealed"):
-        capture_search(project, query=_QUERY, settings=_settings())
+        run_search(project, query=_QUERY, settings=_settings())
     assert route.call_count == 0
 
 

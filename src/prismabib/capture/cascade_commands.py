@@ -51,7 +51,7 @@ from prismabib.capture.progress import CascadeProgress
 from prismabib.config import Settings
 from prismabib.errors import ConfigError, StoreError, ValidationError
 from prismabib.project import Project
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 from prismabib.source_mode import require_command
 from prismabib.sources.openalex import lookup_outcome, normalise_doi, parse_work
 from prismabib.sources.scopus import RDF_MEDIA_TYPE
@@ -454,7 +454,7 @@ def run_cascade(
             "--opt-in and --scopus-budget ask Scopus for fields, and sources mode 'openalex' "
             "has no Scopus records; run `prismabib cascade` without them."
         )
-    if search_view(project) == "STANDARD":
+    if is_standard(project):
         _run_standard(
             project,
             scopus_budget=scopus_budget,
@@ -512,7 +512,7 @@ def run_cascade(
 
 def _check_flags(project: Project, opt_in: bool, scopus_budget: int | None) -> None:
     """Refuse a flag combination before anything runs; the rules depend on the Search view."""
-    if search_view(project) == "STANDARD":
+    if is_standard(project):
         if opt_in:
             raise ValidationError(
                 "--opt-in is not needed in a STANDARD project: the cascade asks Scopus for "

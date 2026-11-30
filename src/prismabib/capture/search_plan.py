@@ -16,12 +16,11 @@ import httpx
 from prismabib.capture.paging import SplitPlan, split_by_year
 from prismabib.capture.search_cap import RequestBudget
 from prismabib.capture.search_counts import KeptCounts
-from prismabib.capture.writer import _require_search_view_ready
 from prismabib.config import Settings
 from prismabib.errors import ConfigError, QuotaExceededError, ValidationError
 from prismabib.project import Project
 from prismabib.query import build_query_for_project
-from prismabib.source_mode import require_capability
+from prismabib.source_mode import require_capability, require_search_view_ready
 from prismabib.sources.scopus import ScopusClient
 
 #: The largest result set measured to be readable (#490, Decision 10); above it is allowed.
@@ -83,7 +82,7 @@ def dry_run_plan(
     """
     require_capability(project, "scopus_search")
     settings = settings or Settings()
-    if _require_search_view_ready(project, settings) != "STANDARD":
+    if require_search_view_ready(project, settings) != "STANDARD":
         raise ConfigError(
             "--dry-run plans a STANDARD search; this project's Search view is COMPLETE, "
             "whose search reads by cursor and has no plan. Nothing was requested."

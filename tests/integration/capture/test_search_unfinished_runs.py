@@ -9,6 +9,7 @@ import httpx
 import pytest
 import respx
 
+from prismabib.capture.search_run import run_search
 from prismabib.capture.writer import capture_search
 from prismabib.errors import ConfigError
 from prismabib.project import Project
@@ -146,7 +147,7 @@ def test_search__standard_project_with_a_complete_unfinished_run__refused_and_di
     with respx.mock:
         route = respx.get(_URL).mock(return_value=httpx.Response(200, json=_PAGE))
         with pytest.raises(ConfigError, match="COMPLETE") as refused:
-            capture_search(project, query=_QUERY)
+            run_search(project, query=_QUERY)
 
     assert "STANDARD" in str(refused.value) and route.call_count == 0
     assert _state(other)["discarded"] is True

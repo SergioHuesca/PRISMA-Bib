@@ -62,7 +62,10 @@ from prismabib.capture.search_counts import KeptCounts
 from prismabib.capture.search_plan import MEASURED_SIZE, counted_plan, requests_per_pass
 from prismabib.capture.writer import (
     _CURSOR_FILENAME,
+    NoEidPage,
     PartProgress,
+    PassEntry,
+    RefusedRequest,
     StoredPage,
     StoredPart,
     _CursorState,
@@ -74,7 +77,7 @@ from prismabib.capture.writer import (
     check_search_can_start,
     payload_sha256,
 )
-from prismabib.config import Settings, require_scopus_key
+from prismabib.config import Settings
 from prismabib.errors import (
     AuthError,
     CaptureCancelledError,
@@ -84,7 +87,6 @@ from prismabib.errors import (
     ValidationError,
 )
 from prismabib.project import Project
-from prismabib.source_mode import require_capability
 from prismabib.sources.ratelimit import RateLimiter
 from prismabib.sources.scopus import JsonDict, ScopusClient, extract_total_results
 
@@ -114,7 +116,7 @@ class _BodyTap:
     """
 
     def __init__(self, settings: Settings) -> None:
-        tokens = [require_scopus_key(settings), settings.scopus_insttoken]
+        tokens = [settings.scopus_api_key, settings.scopus_insttoken]  # checked before a search
         values = [t.get_secret_value() for t in tokens if t is not None]
         forms = {f for v in values for f in (v, quote_plus(v, safe=""), json.dumps(v)[1:-1])}
         self._secrets = [f.encode() for f in forms if f]
@@ -132,17 +134,23 @@ class _BodyTap:
         self.body = response.content
 
 
-def _pass_record(index: int, result: PassResult) -> dict[str, Any]:
+def _pass_entry(index: int, result: PassResult) -> PassEntry:
     """One pass as the paging record lists it; ``distinct`` is the part's union so far."""
-    return {
-        "part": index,
-        "pass": result.number,
-        "sort": result.sort,
-        "entries_read": result.entries_read,
-        "new": result.new,
-        "repeated": result.repeated,
-        "distinct": result.distinct,
-    }
+    return PassEntry(
+        part=index,
+        pass_number=result.number,
+        sort=result.sort,
+        entries_read=result.entries_read,
+        new=result.new,
+        repeated=result.repeated,
+        distinct=result.distinct,
+    )
+
+
+def _pass_json(entry: PassEntry) -> dict[str, Any]:
+    """A pass in the paging record's own key names (``pass``, not ``pass_number``)."""
+    fields = entry.model_dump(exclude={"pass_number"})
+    return {**fields, "pass": entry.pass_number}
 
 
 def _eids_of(page_file: Path) -> set[str]:
@@ -312,7 +320,7 @@ class _Reader:
 
     def _pass_done(self, index: int, result: PassResult) -> None:
         self.state.progress[index] = PartProgress(passes_done=result.number)
-        self.state.pass_log.append(_pass_record(index, result))
+        self.state.pass_log.append(_pass_entry(index, result))
         _save_cursor_state(self.run_dir, self.state)
 
     def _keep(self, index: int, pass_number: int, offset: int, page: JsonDict) -> None:
@@ -397,10 +405,10 @@ class _Reader:
                 {"query": p.query, "label": p.label, "total": p.total, "distinct": len(seen)}
                 for p, seen in zip(self.plan.parts, self.seen, strict=True)
             ],
-            "passes": state.pass_log,
-            "repeated_entries": sum(p["repeated"] for p in state.pass_log),
-            "refused": state.refused,
-            "entries_without_eid": state.no_eid,
+            "passes": [_pass_json(p) for p in state.pass_log],
+            "repeated_entries": sum(p.repeated for p in state.pass_log),
+            "refused": [r.model_dump() for r in state.refused],
+            "entries_without_eid": [e.model_dump() for e in state.no_eid],
             "raw_files": [{"file": p.raw, "sha256": p.sha256} for p in state.pages],
         }
         return {**body, "digest": hashlib.sha256(_canonical(body)).hexdigest()}
@@ -418,11 +426,13 @@ class _Reader:
         if is_sealed(self.run_dir):
             return
         if isinstance(exc, EntryWithoutEidError):
-            entry = {"query": exc.query, "start": exc.offset, "entries": exc.entries}
-            self.state.no_eid.append(entry)
+            self.state.no_eid.append(
+                NoEidPage(query=exc.query, start=exc.offset, entries=exc.entries)
+            )
         elif isinstance(exc, AuthError | EntitlementError):
-            refusal = {**self.last_request, "error": type(exc).__name__, "message": str(exc)}
-            self.state.refused.append(refusal)
+            self.state.refused.append(
+                RefusedRequest(**self.last_request, error=type(exc).__name__, message=str(exc))
+            )
         _save_cursor_state(self.run_dir, self.state)
         outcome = "discarded" if self.state.discarded else "stopped"
         if isinstance(exc, IncompleteSearchError):
@@ -577,7 +587,6 @@ def capture_standard_search(
         EntitlementError: On a 403, likewise.
         CaptureCancelledError: If ``cancel`` was set; the run is unsealed.
     """
-    require_capability(project, "scopus_search")
     settings = settings or Settings()
     resolved = check_search_can_start(project, settings, query)
     tap, budget = _BodyTap(settings), RequestBudget(max_requests)

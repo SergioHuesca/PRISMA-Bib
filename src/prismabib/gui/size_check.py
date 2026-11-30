@@ -17,7 +17,7 @@ from prismabib.gui.capture_layer import note_size_check
 from prismabib.gui.service import translate
 from prismabib.project import Project
 from prismabib.query import build_openalex_query_for_project, build_query_for_project
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 from prismabib.sizecheck import check_openalex_size, check_scopus_size
 from prismabib.user_settings import load_settings
 
@@ -34,7 +34,7 @@ def build_size_check(
 ) -> pn.Column:
     """The size check for ``project``. The keyword arguments after ``on_continue`` are for tests."""
     scopus = project.source_mode != "openalex"
-    standard = scopus and search_view(project) == "STANDARD"
+    standard = scopus and is_standard(project)
     name = "Scopus" if scopus else "OpenAlex"
     run = pn.widgets.Button(name=f"Check the size of the {name} search", button_type="primary")
     confirm = pn.widgets.Checkbox(

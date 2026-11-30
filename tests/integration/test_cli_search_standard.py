@@ -78,7 +78,7 @@ def test_search__standard_interrupted__says_the_run_is_not_sealed(
     def interrupt(*_args: object, **_kwargs: object) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("prismabib.cli.capture_standard_search", interrupt)
+    monkeypatch.setattr("prismabib.cli.run_search", interrupt)
     result = runner.invoke(app, ["search", "demo", "--root", str(tmp_path)])
     assert result.exit_code == 130
     assert "not sealed" in result.output

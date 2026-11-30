@@ -686,6 +686,21 @@ def test_capability_table__every_cli_command__has_a_declared_capability() -> Non
     assert commands == set(sm.COMMAND_MODES)
 
 
+#: A capture function declares its capability by one of these calls; check_search_can_start
+#: runs require_capability for both searches, so each calls it once and not twice.
+_CAPABILITY_CALLS = ("require_capability(", "require_caller(", "check_search_can_start(")
+
+
+def _declares_capability(source: str) -> bool:
+    return any(call in source for call in _CAPABILITY_CALLS)
+
+
+def test_declares_capability__a_function_with_none_of_the_calls__is_refused() -> None:
+    assert _declares_capability("def capture_x(p):\n    check_search_can_start(p)\n")
+    assert _declares_capability("def capture_x(p):\n    require_capability(p, 'c')\n")
+    assert not _declares_capability("def capture_x(p):\n    return run(p)\n")
+
+
 def test_capability_table__every_capture_function__declares_a_capability() -> None:
     import pkgutil
 
@@ -698,7 +713,7 @@ def test_capability_table__every_capture_function__declares_a_capability() -> No
             if name.startswith("capture_") and fn.__module__ == module.__name__:
                 found.append(name)
                 source = inspect.getsource(fn)
-                assert "require_capability(" in source or "require_caller(" in source, name
+                assert _declares_capability(source), name
 
     assert sorted(found) == [
         "capture_abstracts",

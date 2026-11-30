@@ -16,7 +16,7 @@ from prismabib.capture.search_plan import MEASURED_SIZE
 from prismabib.capture.search_standard import read_paging_record
 from prismabib.errors import StoreError
 from prismabib.report.methods import CascadeField, cascade_text
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 from prismabib.sources.scopus import RDF_MEDIA_TYPE
 
 if TYPE_CHECKING:
@@ -116,7 +116,7 @@ def search_facts(project: Project, connection: duckdb.DuckDBPyConnection) -> Sea
     Raises:
         StoreError: If a listed run has no paging record, or its digest does not match.
     """
-    if search_view(project) != "STANDARD":
+    if not is_standard(project):
         return None
     rows = connection.execute("SELECT run_id, query FROM runs ORDER BY run_id").fetchall()
     records = {str(run): read_paging_record(project.raw_dir / str(run)) for run, _ in rows}

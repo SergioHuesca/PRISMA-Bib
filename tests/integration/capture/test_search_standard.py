@@ -17,12 +17,12 @@ from prismabib.capture.enrich import _sealed_search_run_dirs
 from prismabib.capture.layout import RUN_MANIFEST_FILENAME
 from prismabib.capture.manifest import RunManifest
 from prismabib.capture.progress import CaptureProgress
+from prismabib.capture.search_run import run_search
 from prismabib.capture.search_standard import (
     PAGING_RECORD_FILENAME,
     IncompleteSearchError,
     capture_standard_search,
 )
-from prismabib.capture.writer import capture_search
 from prismabib.config import Settings
 from prismabib.errors import (
     AuthError,
@@ -289,6 +289,31 @@ def test_search__the_key_is_in_no_stored_file(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("status", [None, 401])
+def test_search__the_keys_are_in_no_log_or_output(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    status: int | None,
+) -> None:
+    """The key forms must reach neither a log record nor printed output, on success or refusal."""
+    caplog.set_level("DEBUG")
+    project = _project(tmp_path)
+    service = FakeScopus({2020: 30}, status=status)
+    with respx.mock:
+        service.install(_URL)
+        if status is None:
+            _run(project)
+        else:
+            with pytest.raises(AuthError):
+                _run(project)
+    out, err = capsys.readouterr()
+    everything = out + err + caplog.text
+    assert "scopus" in everything  # something was logged, so the check below is not vacuous
+    for secret in (_SCOPUS, _OPENALEX):
+        assert secret not in everything
+
+
 def test_search__a_cache_entry_is_never_read(tmp_path: Path) -> None:
     project = _project(tmp_path)
     service = FakeScopus({2020: 30})
@@ -309,7 +334,7 @@ def test_search__a_body_that_holds_the_key_is_not_written(tmp_path: Path) -> Non
     assert not list(project.raw_dir.rglob("raw-*"))
 
 
-def test_capture_search__in_a_standard_project__reads_standard_and_never_complete(
+def test_run_search__in_a_standard_project__reads_standard_and_never_complete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = _project(tmp_path)
@@ -319,7 +344,7 @@ def test_capture_search__in_a_standard_project__reads_standard_and_never_complet
     service = FakeScopus({2020: 30})
     with respx.mock:
         service.install(_URL)
-        manifest = capture_search(
+        manifest = run_search(
             project,
             query=_QUERY,
             settings=Settings(scopus_api_key=_SCOPUS, openalex_api_key=_OPENALEX),

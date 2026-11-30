@@ -13,7 +13,7 @@ from typing import Any
 from prismabib.capture.cascade import rdf_requests
 from prismabib.capture.progress import CascadeProgress
 from prismabib.project import Project
-from prismabib.search_view import search_view
+from prismabib.search_view import is_standard
 
 OPENALEX_NOTE = (
     "A Record the search missed needs a captured OpenAlex response before you can register it. "
@@ -40,12 +40,12 @@ STANDARD_STOPPED = (
 
 def cascade_note(project: Project) -> str:
     """The note under the cascade heading, true for the project's Search view."""
-    return STANDARD_NOTE if search_view(project) == "STANDARD" else OPENALEX_NOTE
+    return STANDARD_NOTE if is_standard(project) else OPENALEX_NOTE
 
 
 def stopped_text(project: Project) -> str:
     """What a cancelled cascade leaves behind, true for the project's Search view."""
-    return STANDARD_STOPPED if search_view(project) == "STANDARD" else OPENALEX_STOPPED
+    return STANDARD_STOPPED if is_standard(project) else OPENALEX_STOPPED
 
 
 def progress_text(progress: Any) -> str:
