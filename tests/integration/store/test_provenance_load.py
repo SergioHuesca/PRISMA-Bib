@@ -802,7 +802,9 @@ def test_layer0__is_byte_identical_before_and_after_the_build(tmp_path: Path) ->
     before = digest()
     build_store(project, rebuild=True)
     assert digest() == before
-    assert json.loads(next((project.raw_dir / SEARCH_RUN).glob("manifest.json")).read_text())
+    assert json.loads(
+        next((project.raw_dir / SEARCH_RUN).glob("manifest.json")).read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.integration

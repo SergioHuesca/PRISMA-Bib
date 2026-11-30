@@ -38,7 +38,9 @@ def _project(tmp_path: Path, *, standard: bool = False) -> Project:
     project = Project.init("demo", title="Demo", root=tmp_path)
     if standard:
         toml = project.root / "project.toml"
-        toml.write_text(toml.read_text(encoding="utf-8") + '\n[search]\nview = "STANDARD"\n')
+        toml.write_text(
+            toml.read_text(encoding="utf-8") + '\n[search]\nview = "STANDARD"\n', encoding="utf-8"
+        )
     return project
 
 
