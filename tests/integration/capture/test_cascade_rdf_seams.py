@@ -751,3 +751,16 @@ def test_capture_rdf_cascade__a_value_after_the_404s__keeps_them_held_on_resume(
 
     assert len(asked) == len(ids) and manifest.stop_reason == "complete"
     assert held_scopus_ids(project) == set(ids)
+
+
+def test_resumable_rdf_run__a_corrupt_progress_file__is_a_project_error_naming_it(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    run = _unsealed(project, "20260101T000000Z-aaaaaaaa", _answered("1", "value"))
+    (run / "progress.json").write_text('{"requests": "not a list"', encoding="utf-8")
+
+    with pytest.raises(StoreError, match=r"progress\.json") as caught:
+        resumable_rdf_run(project)
+
+    assert run.name in str(caught.value)

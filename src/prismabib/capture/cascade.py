@@ -68,6 +68,7 @@ from prismabib.errors import (
     CaptureCancelledError,
     EntitlementError,
     QuotaExceededError,
+    StoreError,
     ValidationError,
 )
 from prismabib.project import Project
@@ -357,12 +358,22 @@ def _seal_and_log(
 
 
 def resumable_rdf_run(project: Project) -> tuple[Path, _Progress] | None:
-    """The newest unsealed RDF run (interrupted, cancelled or aborted) and its sidecar, if any."""
+    """The newest unsealed RDF run (interrupted, cancelled or aborted) and its sidecar, if any.
+
+    Raises:
+        StoreError: If an unsealed run's ``progress.json`` cannot be read.
+    """
     base = project.raw_dir / SCOPUS_CASCADE_DIRNAME
     for run_dir in sorted(base.iterdir(), reverse=True) if base.is_dir() else []:
         sidecar = run_dir / PROGRESS_FILENAME
         if run_dir.is_dir() and not is_sealed(run_dir) and sidecar.is_file():
-            progress = _Progress.model_validate_json(sidecar.read_text(encoding="utf-8"))
+            try:
+                progress = _Progress.model_validate_json(sidecar.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:  # pydantic's ValidationError is a ValueError
+                raise StoreError(
+                    f"RDF cascade run {run_dir.name}: {sidecar} is unreadable ({exc}), so the run "
+                    "cannot be resumed. Restore the file, or discard the run directory."
+                ) from exc
             if progress.media_type == RDF_MEDIA_TYPE:
                 return run_dir, progress
     return None
