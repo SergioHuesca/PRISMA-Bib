@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+import typer.main
 from typer.testing import CliRunner
 
 from prismabib.cli import app
@@ -188,6 +189,7 @@ def test_dry_run__weekly_quota_stops_counting__exits_non_zero_and_says_it_can_re
 
 
 def test_search_help__describes_the_dry_run_option() -> None:
-    result = runner.invoke(app, ["search", "--help"], terminal_width=200)
-    assert "--dry-run" in result.output
-    assert "STANDARD" in result.output
+    # Declared params, not rendered help: rich colours split the option name on CI.
+    params = typer.main.get_command(app).commands["search"].params  # type: ignore[attr-defined]
+    option = next(p for p in params if "--dry-run" in p.opts)
+    assert "STANDARD" in (option.help or "")

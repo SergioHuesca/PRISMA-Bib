@@ -16,6 +16,7 @@ from typing import NamedTuple
 import httpx
 import pytest
 import respx
+import typer.main
 from typer.testing import CliRunner
 
 from prismabib.cli import app
@@ -442,8 +443,9 @@ def test_cap__on_a_complete_search__is_refused_before_any_request(tmp_path: Path
 
 
 def test_search_help__describes_the_cap_and_its_overshoot() -> None:
-    result = runner.invoke(app, ["search", "--help"], terminal_width=200)
-    text = re.sub(r"[│\s]+", " ", result.output)
-    assert "--scopus-budget" in text
+    # Declared params, not rendered help: rich colours split the option name on CI.
+    params = typer.main.get_command(app).commands["search"].params  # type: ignore[attr-defined]
+    option = next(p for p in params if "--scopus-budget" in p.opts)
+    text = re.sub(r"\s+", " ", option.help or "")
     assert "at most 4" in text
     assert "retries" in text
