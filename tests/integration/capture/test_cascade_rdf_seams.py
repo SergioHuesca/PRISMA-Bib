@@ -6,6 +6,7 @@ The scenarios across the CLI, the store and the services are in the integration 
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +34,13 @@ from prismabib.capture.cascade_commands import _rdf_report, _run_standard, _Targ
 from prismabib.capture.cascade_rdf import held_scopus_ids, rdf_targets
 from prismabib.capture.manifest import CascadeIdentifierOutcome, CascadeRequest
 from prismabib.config import Settings
-from prismabib.errors import AuthError, EntitlementError, StoreError, ValidationError
+from prismabib.errors import (
+    AuthError,
+    CaptureCancelledError,
+    EntitlementError,
+    StoreError,
+    ValidationError,
+)
 from prismabib.project import Project
 from prismabib.sources.ratelimit import RateLimiter
 from prismabib.sources.scopus import RDF_MEDIA_TYPE
@@ -676,3 +683,71 @@ def test_load_rdf_cascade_run__a_run_with_retracted_404s__loads(tmp_path: Path) 
     (run / "manifest.json").write_text(json.dumps(raw), "utf-8")
 
     _load_rdf_cascade_run(_acc(), run, _manifest(run))  # does not raise
+
+
+# -- the 404 streak survives an interrupted call (review of #490) ---------------------------------
+
+
+def _interrupted_after(project: Project, handler: Any, ids: list[str], n: int) -> None:
+    """Call 1: cancel once ``n`` records were answered; the run stays unsealed."""
+    stop = threading.Event()
+
+    def on_progress(progress: Any) -> None:
+        if progress.requests_done >= n:
+            stop.set()
+
+    with pytest.raises(CaptureCancelledError):
+        capture_rdf_cascade(
+            project,
+            scopus_ids=ids,
+            settings=Settings(_env_file=None, scopus_api_key=_KEY),
+            transport=httpx.MockTransport(handler),
+            rate_limiter=RateLimiter(rate=1e6),
+            cancel=stop,
+            on_progress=on_progress,
+        )
+
+
+def test_capture_rdf_cascade__404s_before_an_interrupt__count_toward_the_stop_on_resume(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    ids = _many(20)
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(404)
+
+    _interrupted_after(project, handler, ids, 3)
+    assert len(asked) == 3
+
+    with pytest.raises(EntitlementError, match="404"):
+        _capture(project, handler, ids[3:])
+
+    assert len(asked) == CONSECUTIVE_NOT_FOUND_LIMIT
+    resumed = resumable_rdf_run(project)
+    assert resumed is not None
+    assert {r.outcomes[0].outcome for r in resumed[1].requests} == {"refused"}
+    assert held_scopus_ids(project) == set()
+
+
+def test_capture_rdf_cascade__a_value_after_the_404s__keeps_them_held_on_resume(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    ids = _many(30)
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if request.url.path.endswith("-4"):
+            return _serve(_BODY)(request)
+        return httpx.Response(404)
+
+    _interrupted_after(project, handler, ids, 4)
+
+    manifest = _capture(project, handler, ids[4:])
+
+    assert len(asked) == len(ids) and manifest.stop_reason == "complete"
+    assert held_scopus_ids(project) == set(ids)

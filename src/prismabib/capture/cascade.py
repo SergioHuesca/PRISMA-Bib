@@ -104,6 +104,9 @@ class _Progress(BaseModel):
     #: Every HTTP response received, stored or not (the budget counts these).
     responses_seen: int = 0
     stop_reason: Literal["complete", "budget", "quota"] = "complete"
+    #: RDF run: the trailing HTTP 404s not yet broken by another answer. They do not count as
+    #: answered for the 404 stop, and a resumed call continues the count (review of #490).
+    not_found_streak: int = 0
 
 
 def _save(run_dir: Path, progress: _Progress) -> None:
@@ -256,6 +259,7 @@ class _Recorder:
             )
         if progress.media_type == RDF_MEDIA_TYPE:
             outcomes = rdf_outcomes(self.identifiers[0], status, body)
+            progress.not_found_streak = progress.not_found_streak + 1 if status == 404 else 0
         else:
             outcomes = _outcomes(self.view, self.identifiers, status, body, name)
         guard_writable(self.run_dir)
@@ -396,6 +400,12 @@ def held_scopus_ids(project: Project) -> set[str]:
     }
 
 
+def _answered_before(sealed: list[CascadeRequest], progress: _Progress) -> bool:
+    """Whether ``sealed`` requests or the run hold an answer, not counting the run's open 404 streak."""
+    unbroken = progress.requests[: len(progress.requests) - progress.not_found_streak]
+    return any(o.outcome in HELD_OUTCOMES for r in [*sealed, *unbroken] for o in r.outcomes)
+
+
 def _retract_404s(run_dir: Path, progress: _Progress, count: int) -> None:
     """Turn the last ``count`` stored 404s into refusals: not an answer, asked again (#506)."""
     requests = progress.requests
@@ -420,6 +430,7 @@ def _request_rdf(client: ScopusClient, ident: str, *, may_abort: bool) -> bool:
 
 def _stop_on_404s(recorder: _Recorder, count: int) -> None:
     """Retract the ``count`` 404s in a row and abort the call; the run stays unsealed."""
+    recorder.progress.not_found_streak = 0  # retracted: asked again, a new streak starts
     _retract_404s(recorder.run_dir, recorder.progress, count)
     stop = EntitlementError(
         f"Scopus answered {count} records in a row with HTTP 404 and none with an answer: the "
@@ -459,7 +470,7 @@ def _ask_rdf(
     """
     progress = recorder.progress
     start = progress.responses_seen  # a resumed run already holds earlier calls' responses
-    not_found = 0
+    not_found = progress.not_found_streak  # a resumed run continues its streak
     for n, ident in enumerate(ids):
         if cap is not None and progress.responses_seen - start >= cap:
             progress.stop_reason = "budget"
@@ -515,7 +526,8 @@ def capture_rdf_cascade(
     cap counts only the HTTP responses of this call, retries included, so a retried request can
     overshoot it. A cap or weekly-quota stop seals the run with the work done. A 401 or 403
     on the call's first request, with no answer held, raises ``AuthError`` or ``EntitlementError``;
-    ten 404s in a row with none answered raise ``EntitlementError``. Both leave the run unsealed
+    ten 404s in a row with none answered raise ``EntitlementError``; the streak is kept in the
+    run's progress file, so an interrupted call's 404s count and are not an answer. Both leave the run unsealed
     with the responses stored (the 404s as ``refused``: asked again, never held). Any other
     refusal, a 404 and a malformed answer are recorded and the call goes on.
 
@@ -555,13 +567,12 @@ def capture_rdf_cascade(
     http = httpx.Client(transport=transport, timeout=30.0, event_hooks={"response": [recorder]})
     try:
         with ScopusClient(resolved, http_client=http, rate_limiter=rate_limiter) as client:
-            held = bool(held_scopus_ids(project))
             _ask_rdf(
                 client,
                 recorder,
                 ids,
                 request_cap,
-                answered=held,
+                answered=_answered_before(sealed_rdf_requests(project), progress),
                 cancel=cancel,
                 notify=on_progress or (lambda _: None),
             )
