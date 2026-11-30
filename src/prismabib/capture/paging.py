@@ -278,16 +278,19 @@ def read_part(
 
     ``resume`` is ``(number, offset)`` of the first pass to read. A non-zero offset is a pass that
     an earlier call cut short: it continues there, in its own sort order, and does not count among
-    the :data:`MAX_PASSES` passes of this call (#498).
+    the :data:`MAX_PASSES` passes of this call (#498). If ``seen`` already holds the total then,
+    that pass is reported once, with no entries read, and nothing is fetched.
     """
     first, offset = resume
     results: list[PassResult] = []
     for number in range(first, first + MAX_PASSES + (offset > 0)):
-        if len(seen) >= part.total:
+        complete = len(seen) >= part.total
+        if complete and offset == 0:
             break
         sort, before = PASS_SORTS[(number - 1) % len(PASS_SORTS)], len(seen)
         hook = None if on_page is None else functools.partial(on_page, number)
-        read = read_pass(fetch, part, sort, seen, on_page=hook, start=offset)
+        # A cut pass whose last kept page completed the part is still reported, with nothing to read.
+        read = 0 if complete else read_pass(fetch, part, sort, seen, on_page=hook, start=offset)
         offset = 0
         results.append(PassResult(number, sort, read, len(seen) - before, len(seen)))
         if on_pass is not None:

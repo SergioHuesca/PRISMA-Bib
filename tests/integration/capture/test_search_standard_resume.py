@@ -262,6 +262,27 @@ def test_search__a_cut_pass_resumed__records_the_whole_pass_not_the_resumed_part
     assert record["repeated_entries"] == 59 * 6  # passes 2 to 7 repeat everything pass 1 found
 
 
+def test_search__stopped_on_the_page_that_completes_a_part__resume_still_records_that_pass(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    service = FakeScopus(dict(_ONE_PART), lose={None: [eid(2020, 3)]})  # only pass 2 finds it
+    with respx.mock:
+        service.install(_URL)
+        with pytest.raises(CaptureCancelledError):
+            _run(project, _cancel_after(service, 4))  # pass 2's first page holds the missing record
+        (run_dir,) = _dirs(project)
+        pages_before = len(service.pages)
+        manifest = _run(project)
+        assert len(service.pages) == pages_before  # nothing left to read
+    record = _record(run_dir)
+    assert [p["pass"] for p in record["passes"]] == [1, 2]
+    pass_two = record["passes"][1]
+    assert (pass_two["entries_read"], pass_two["new"], pass_two["repeated"]) == (25, 1, 24)
+    assert record["repeated_entries"] == 24
+    assert manifest.run_id == run_dir.name and is_sealed(run_dir)
+
+
 def test_search__resume__never_takes_a_response_from_the_http_cache(tmp_path: Path) -> None:
     project = _project(tmp_path)
     service = FakeScopus(dict(_ONE_PART))

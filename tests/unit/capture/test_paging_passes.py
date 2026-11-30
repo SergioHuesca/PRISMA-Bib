@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from prismabib.capture.paging import MAX_PASSES, Part, read_part
+from prismabib.capture.paging import MAX_PASSES, Part, PassResult, read_part
 
 pytestmark = pytest.mark.unit
 
@@ -98,3 +98,13 @@ def test_read_part__an_already_complete_part__is_not_read() -> None:
     service = _Service(30, {None: _eids(30), _LOAD: _eids(30)})
     assert read_part(service, Part(_QUERY, 30, "2020"), set(_eids(30))) == []
     assert service.calls == []
+
+
+def test_read_part__a_cut_pass_resumed_on_a_complete_part__is_reported_without_a_read() -> None:
+    service = _Service(30, {None: _eids(30), _LOAD: _eids(30)})
+    done: list[PassResult] = []
+    passes = read_part(
+        service, Part(_QUERY, 30, "2020"), set(_eids(30)), on_pass=done.append, resume=(2, 50)
+    )
+    assert service.calls == []
+    assert passes == done == [PassResult(2, _LOAD, 0, 0, 30)]
