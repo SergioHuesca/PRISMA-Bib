@@ -85,3 +85,42 @@ def test_split__a_lower_level_that_does_not_add_up__names_that_parent() -> None:
     with pytest.raises(ValidationError) as caught:
         split_by_year(_BASE, FakeCounter(per_year, lies=lies), last_year=_LAST)
     assert parent in str(caught.value)
+
+
+def _assert_covers(plan: object, per_year: dict[int, int]) -> None:
+    parts = plan.parts  # type: ignore[attr-defined]
+    assert sum(p.total for p in parts) == sum(per_year.values())
+    # only a single year may hold more than 1,000 records, and then at most 5,000
+    assert all(p.total <= MAX_PART or re.search(r"PUBYEAR = \d+$", p.query) for p in parts)
+    assert all(p.total <= 5_000 for p in parts)
+
+
+def test_split__an_open_ended_edge_above_1000__is_split_like_any_range() -> None:
+    per_year = {**_spread(range(1800, 1900), 25), **_spread(range(2000, 2005), 100)}
+    plan = split_by_year(_BASE, FakeCounter(per_year), last_year=_LAST)
+
+    _assert_covers(plan, per_year)
+    assert all(p.total <= MAX_PART for p in plan.parts)  # 2,500 before 1900 is not one part
+
+
+def test_split__the_edge_after_the_last_year__is_split_too() -> None:
+    per_year = {**_spread(range(2000, 2005), 100), **_spread(range(2030, 2080), 30)}
+    plan = split_by_year(_BASE, FakeCounter(per_year), last_year=_LAST)
+
+    _assert_covers(plan, per_year)
+    assert all(p.total <= MAX_PART for p in plan.parts)
+
+
+def test_split__a_single_year_in_an_edge__may_hold_up_to_5000_and_no_more() -> None:
+    plan = split_by_year(_BASE, FakeCounter({1850: 3000, 2001: 50}), last_year=_LAST)
+    assert [p.total for p in plan.parts if p.query.endswith("PUBYEAR = 1850")] == [3000]
+
+    with pytest.raises(ConfigError, match="1850"):
+        split_by_year(_BASE, FakeCounter({1850: 5001, 2001: 50}), last_year=_LAST)
+
+
+def test_split__a_range_that_cannot_be_narrowed__says_range_not_year() -> None:
+    with pytest.raises(ConfigError) as caught:
+        split_by_year(_BASE, FakeCounter({0: 2000, 2001: 50}), last_year=_LAST)
+
+    assert "range" in str(caught.value) and "a year cannot" not in str(caught.value)

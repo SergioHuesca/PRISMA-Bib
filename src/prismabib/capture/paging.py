@@ -5,7 +5,9 @@ bisecting years and asking for each part's total. Every split is checked: the pa
 must add up to it, or the search stops (nothing sealed) and the error names the parent.
 
 A part is the base query in parentheses and a year clause. The one exception is a whole query of
-at most 1,000 records, which is one part with no clause (it needs no split).
+at most 1,000 records, which is one part with no clause (it needs no split). The two open-ended
+edges (``PUBYEAR < 1900`` and ``PUBYEAR > last year``) are split like any range: closed windows of
+widening size are peeled off the open end, and the open remainder is counted again.
 """
 
 from __future__ import annotations
@@ -22,8 +24,12 @@ from prismabib.sources.scopus import ScopusClient
 MAX_PART = 1_000
 #: Most records one year may hold: Scopus reads at most 5,000 records of a query (start + count).
 MAX_YEAR = 5_000
-#: Years before this one are one open-ended part (``PUBYEAR < 1900``).
+#: Years before this one are an open-ended part (``PUBYEAR < 1900``), split if it holds over 1,000.
 FIRST_YEAR = 1900
+#: The first window peeled off an open end spans this many years; each next one doubles.
+EDGE_WINDOW = 8
+#: The years an open end can reach; beyond them a range that is still too big cannot be split.
+EARLIEST_YEAR, LATEST_YEAR = 1, 9999
 
 #: Returns the total number of records a query matches (one counting request).
 Counter = Callable[[str], int]
@@ -85,6 +91,36 @@ class _Splitter:
             "and a year cannot be split further. Narrow the query."
         )
 
+    def refuse_range(self, label: str, total: int) -> ConfigError:
+        return ConfigError(
+            f"{label} holds {total:,} records, more than the {MAX_PART:,} one part can hold, "
+            "and the range cannot be narrowed further. Narrow the query."
+        )
+
+    def edge(self, bound: int, part: Part, *, before: bool) -> list[Part]:
+        """The parts of an open-ended edge: ``PUBYEAR < bound`` (``before``) or ``PUBYEAR > bound``.
+
+        While the open part holds over 1,000 records, a closed window next to ``bound`` is counted
+        and split like any range, and the part left open beyond it is counted again.
+        """
+        parts: list[Part] = []
+        width = EDGE_WINDOW
+        while part.total > MAX_PART:
+            if (bound <= EARLIEST_YEAR) if before else (bound >= LATEST_YEAR):
+                raise self.refuse_range(part.label, part.total)
+            if before:
+                first, last = max(bound - width, EARLIEST_YEAR), bound - 1
+                window, rest = self.counted(first, last), self.counted(None, first)
+                bound = first
+            else:
+                first, last = bound + 1, min(bound + width, LATEST_YEAR)
+                window, rest = self.counted(first, last), self.counted(last, None)
+                bound = last
+            self.check_sum(part.query, part.total, [window, rest])
+            parts += self.bisect(first, last, window)
+            part, width = rest, width * 2
+        return [*parts, part]
+
     def bisect(self, first: int, last: int, part: Part) -> list[Part]:
         """The parts of the closed year range ``first..last``, whose own count is ``part``."""
         if part.total <= MAX_PART or part.total == 0:
@@ -107,14 +143,15 @@ def split_by_year(
     Args:
         base: The query to read, as the project built it.
         count: Returns the total of a query; the only way records are counted.
-        last_year: The latest year worth splitting (later years are one open-ended part).
-        first_year: The earliest year worth splitting (earlier years are one open-ended part).
+        last_year: The latest year worth splitting (later years are an open-ended part).
+        first_year: The earliest year worth splitting (earlier years are an open-ended part).
 
     Returns:
         The total of ``base`` and its parts, which add up to it.
 
     Raises:
-        ConfigError: If one year (or an open-ended edge) holds more than 5,000 records.
+        ConfigError: If one year holds more than 5,000 records, or an open-ended edge cannot be
+            narrowed to parts of at most 1,000.
         ValidationError: If the parts of any parent do not add up to it.
     """
     total = count(base)
@@ -125,11 +162,11 @@ def split_by_year(
     middle = splitter.counted(first_year, last_year)
     high = splitter.counted(last_year, None)
     splitter.check_sum(base, total, [low, middle, high])
-    parts: list[Part] = []
-    for edge, label in ((low, f"Before {first_year}"), (high, f"After {last_year}")):
-        if edge.total > MAX_YEAR:
-            raise splitter.refuse_year(label, edge.total)
-    parts.extend([low, *splitter.bisect(first_year, last_year, middle), high])
+    parts = [
+        *splitter.edge(first_year, low, before=True),
+        *splitter.bisect(first_year, last_year, middle),
+        *splitter.edge(last_year, high, before=False),
+    ]
     return SplitPlan(total, tuple(parts))
 
 
