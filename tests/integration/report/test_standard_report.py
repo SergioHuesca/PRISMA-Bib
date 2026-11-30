@@ -45,6 +45,7 @@ def _paging_record(parts: int, passes: int, *, beyond: bool = False) -> dict[str
         "outcome": "sealed",
         "parts": [{"label": f"p{i}", "total": 1, "distinct": 1} for i in range(parts)],
         "passes": [{"part": 0, "pass": i + 1} for i in range(passes)],
+        "raw_files": [],
     }
     return {**body, "digest": hashlib.sha256(_canonical(body)).hexdigest()}
 

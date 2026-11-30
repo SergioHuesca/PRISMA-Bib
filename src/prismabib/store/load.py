@@ -205,6 +205,7 @@ from prismabib.capture.registrations import (
     load_registration_events,
     supersede_registration,
 )
+from prismabib.capture.search_standard import verify_raw_pages
 from prismabib.capture.writer import payload_sha256
 from prismabib.countries import ALPHA2_TO_ALPHA3, normalise_country
 from prismabib.errors import LogError, StoreError, ValidationError
@@ -1588,6 +1589,20 @@ def _as_naive_utc(moment: datetime) -> datetime:
     if moment.tzinfo is None:
         return moment
     return moment.astimezone(UTC).replace(tzinfo=None)
+
+
+def _load_search_run(acc: _Accumulator, raw_dir: Path, run_dir: Path) -> None:
+    """Load one sealed Scopus search run, after a STANDARD run's raw pages match their digests.
+
+    Raises:
+        StoreError: If a raw page of a STANDARD run differs from its paging record.
+    """
+    view = RunManifest.model_validate_json(
+        (run_dir / RUN_MANIFEST_FILENAME).read_text(encoding="utf-8")
+    ).view
+    if view == "STANDARD":
+        verify_raw_pages(run_dir)
+    _load_run(acc, raw_dir, run_dir)
 
 
 def _load_run(acc: _Accumulator, raw_dir: Path, run_dir: Path) -> None:
@@ -4072,7 +4087,7 @@ def build_store_cancellable(
             else:
                 unused, unused_kind = search_runs, "openalex_search"
                 for run_dir in scopus_runs:
-                    _load_run(accumulator, project.raw_dir, run_dir)
+                    _load_search_run(accumulator, project.raw_dir, run_dir)
             if unused:
                 logger.warning(
                     "store.load.search_runs_present_but_unused",

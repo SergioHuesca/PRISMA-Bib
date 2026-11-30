@@ -493,6 +493,41 @@ def read_paging_record(run_dir: Path) -> dict[str, Any]:
     return cast("dict[str, Any]", record)
 
 
+def check_raw_pages(
+    run_name: str, listed: list[dict[str, str]], read: Callable[[str], bytes]
+) -> None:
+    """Check each listed raw page's bytes (``read(file)``) against its recorded sha256.
+
+    Raises:
+        StoreError: If a page cannot be read or differs from its digest; names the run.
+    """
+    for item in listed:
+        name = item["file"]
+        try:
+            digest = hashlib.sha256(read(name)).hexdigest()
+        except OSError as exc:
+            raise StoreError(
+                f"run {run_name}: the raw page {name} listed in the paging record cannot be "
+                f"read ({exc}), so the run is not loaded."
+            ) from exc
+        if digest != item["sha256"]:
+            raise StoreError(
+                f"run {run_name}: the raw page {name} does not match the sha256 in the paging "
+                "record, so its bytes were altered after the search and the run is not loaded."
+            )
+
+
+def verify_raw_pages(run_dir: Path) -> None:
+    """Check the ``raw-*.json`` files of a sealed STANDARD run against its paging record.
+
+    Raises:
+        StoreError: If the paging record is missing, unreadable or altered, or a raw file it lists
+            is missing or differs from its digest. The message names the run.
+    """
+    record = read_paging_record(run_dir)
+    check_raw_pages(run_dir.name, record["raw_files"], lambda name: (run_dir / name).read_bytes())
+
+
 def standard_summary(run_dir: Path) -> list[str]:
     """The lines ``search`` prints about a sealed STANDARD run: parts, passes, repeats, size mark."""
     record = json.loads((run_dir / PAGING_RECORD_FILENAME).read_text(encoding="utf-8"))
@@ -615,4 +650,5 @@ __all__ = [
     "capture_standard_search",
     "read_paging_record",
     "standard_summary",
+    "verify_raw_pages",
 ]

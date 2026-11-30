@@ -213,8 +213,32 @@ def write_sealed_run(
         client_version="0.1.0",
         criteria_version=criteria_version,
     )
+    if view == "STANDARD":
+        _write_paging_record(run_dir, query, manifest.total_results)
     (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
     return run_dir
+
+
+def _write_paging_record(run_dir: Path, query: str, total: int) -> None:
+    """The minimal paging record a sealed STANDARD run carries: no raw page, one part, no pass."""
+    body: dict[str, Any] = {
+        "version": 1,
+        "query": query,
+        "view": "STANDARD",
+        "total": total,
+        "beyond_measured_size": False,
+        "outcome": "sealed",
+        "reason": None,
+        "parts": [],
+        "passes": [],
+        "repeated_entries": 0,
+        "refused": [],
+        "entries_without_eid": [],
+        "raw_files": [],
+    }
+    canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    record = {**body, "digest": hashlib.sha256(canonical.encode()).hexdigest()}
+    (run_dir / "paging-record.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def make_entry(

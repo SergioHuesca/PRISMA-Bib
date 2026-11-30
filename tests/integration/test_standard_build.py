@@ -151,3 +151,31 @@ def test_numbers__real_standard_search__reports_its_parts_and_passes(tmp_path: P
     view = numbers_map(project)["methods.search_view_sentence"]
     assert f"{len(record['parts'])} part" in view
     assert f"{len(record['passes'])} pass" in view
+
+
+def _searched(tmp_path: Path) -> tuple[Project, Path]:
+    project = _project(tmp_path)
+    with respx.mock:
+        FakeScopus(_YEARS).install(_URL)
+        searched = runner.invoke(app, ["search", "demo", "--root", str(tmp_path)])
+    assert searched.exit_code == 0, searched.output
+    run_dir = next(project.raw_dir.glob("*/paging-record.json")).parent
+    return project, run_dir
+
+
+@pytest.mark.parametrize("damage", ["altered", "missing"])
+def test_build__a_raw_page_that_differs_from_its_recorded_digest__is_refused(
+    tmp_path: Path, damage: str
+) -> None:
+    """Fails if build trusts a raw-*.json file without checking the paging record's sha256."""
+    _, run_dir = _searched(tmp_path)
+    raw = min(run_dir.glob("raw-*.json"))
+    if damage == "altered":
+        raw.write_bytes(raw.read_bytes().replace(b"Title", b"Titel", 1))
+    else:
+        raw.unlink()
+
+    built = runner.invoke(app, ["build", "demo", "--root", str(tmp_path)])
+
+    assert built.exit_code != 0
+    assert run_dir.name in built.output and raw.name in built.output
