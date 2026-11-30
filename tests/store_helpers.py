@@ -196,7 +196,7 @@ def write_sealed_run(
     payload_file = "page-0000.jsonl"
     lines = [json.dumps(entry, sort_keys=True, separators=(",", ":")) for entry in entries]
     text = "".join(f"{line}\n" for line in lines)
-    (run_dir / payload_file).write_text(text, encoding="utf-8")
+    (run_dir / payload_file).write_text(text, encoding="utf-8", newline="\n")
 
     payload_sha256 = hashlib.sha256((run_dir / payload_file).read_bytes()).hexdigest()
     manifest = RunManifest(
@@ -215,7 +215,9 @@ def write_sealed_run(
     )
     if view == "STANDARD":
         _write_paging_record(run_dir, query, manifest.total_results)
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
@@ -238,7 +240,7 @@ def _write_paging_record(run_dir: Path, query: str, total: int) -> None:
     }
     canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     record = {**body, "digest": hashlib.sha256(canonical.encode()).hexdigest()}
-    (run_dir / "paging-record.json").write_text(json.dumps(record), encoding="utf-8")
+    (run_dir / "paging-record.json").write_text(json.dumps(record), encoding="utf-8", newline="\n")
 
 
 def make_entry(
@@ -418,7 +420,7 @@ def write_sealed_abstract_run(
     payload_file = "abstracts-0000.jsonl"
     lines = [json.dumps(entry, sort_keys=True, separators=(",", ":")) for entry in entries]
     text = "".join(f"{line}\n" for line in lines)
-    (run_dir / payload_file).write_text(text, encoding="utf-8")
+    (run_dir / payload_file).write_text(text, encoding="utf-8", newline="\n")
 
     resolved_unavailable = unavailable if unavailable is not None else []
     payload_sha256 = hashlib.sha256((run_dir / payload_file).read_bytes()).hexdigest()
@@ -441,7 +443,9 @@ def write_sealed_abstract_run(
         client_version=client_version,
         criteria_version=criteria_version,
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
@@ -575,7 +579,9 @@ def write_sealed_cascade_run(
             ).hexdigest(),
         }
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
@@ -644,7 +650,9 @@ def write_sealed_rdf_run(
             ).hexdigest(),
         }
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
@@ -690,7 +698,7 @@ def write_sealed_openalex_run(
             (run_dir / name).write_bytes(spec["raw_bytes"])
         else:
             body = spec.get("body", {"results": works})
-            (run_dir / name).write_text(json.dumps(body) + "\n", encoding="utf-8")
+            (run_dir / name).write_text(json.dumps(body) + "\n", encoding="utf-8", newline="\n")
         parsed = [openalex.parse_work(w) for w in works]
         outcomes: list[dict[str, Any]] = []
         for identifier in spec["identifiers"]:
@@ -749,7 +757,9 @@ def write_sealed_openalex_run(
             "criteria_version": "1.0.0",
         }
     )
-    (run_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2), encoding="utf-8", newline="\n"
+    )
     return run_dir
 
 
