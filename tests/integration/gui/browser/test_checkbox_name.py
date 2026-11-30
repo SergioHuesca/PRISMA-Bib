@@ -28,8 +28,12 @@ pytestmark = [
 NEW_PROJECT = h.Screen("New Project", where="new_project", fields=3)
 LABEL = "Also fill missing fields of Scopus records from OpenAlex"
 #: The Tab order of New Project: the Back button, the two text fields, the three Scopus answer
-#: buttons, the checkbox, Create Project, the tab row. Measured with the plain Checkbox it replaced.
-TAB_ORDER = ["button", "text", "text", "button", "button", "button", "checkbox", "button", "tab"]
+#: buttons, the checkbox, the two Search view buttons (COMPLETE, STANDARD), Create Project, the tab
+#: row. The checkbox stop is where it was with the plain Checkbox it replaced (#490 added the group).
+TAB_ORDER = [
+    *["button", "text", "text", "button", "button", "button", "checkbox"],
+    *["button", "button", "button", "tab"],
+]
 
 
 @pytest.fixture(autouse=True)
