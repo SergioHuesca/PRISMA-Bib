@@ -266,7 +266,7 @@ def test_reader_keep__stores_the_raw_body_and_the_page_and_advances_the_part(
 
     assert writes[:2] == ["raw-00-pass1-00000.json", "page-0000.jsonl"]
     assert state.payload_files == ["page-0000.jsonl"] and state.pages[0].part == 0
-    assert state.progress[0] == PartProgress(passes_done=0, next_offset=25)
+    assert state.progress[0] == PartProgress(passes_done=0, next_offset=25, pass_entries=2)
     assert reader.entries_read == 2 and events[-1].event == "page"
 
 
