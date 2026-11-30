@@ -244,6 +244,24 @@ def test_search__finishing_a_cut_pass__is_not_one_of_the_five(tmp_path: Path) ->
     assert len(resumed) == 1 + 5 * 3
 
 
+def test_search__a_cut_pass_resumed__records_the_whole_pass_not_the_resumed_part(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    service = FakeScopus(dict(_ONE_PART), drop=[eid(2020, 3)])  # 59 reachable in every order
+    with respx.mock:
+        service.install(_URL)
+        with pytest.raises(CaptureCancelledError):
+            _run(project, _cancel_after(service, 5))  # pass 2 is cut after its second page
+        with pytest.raises(IncompleteSearchError):
+            _run(project)
+    (run_dir,) = _dirs(project)
+    record = _record(run_dir)
+    pass_two = next(p for p in record["passes"] if p["pass"] == 2)
+    assert (pass_two["entries_read"], pass_two["new"], pass_two["repeated"]) == (59, 0, 59)
+    assert record["repeated_entries"] == 59 * 6  # passes 2 to 7 repeat everything pass 1 found
+
+
 def test_search__resume__never_takes_a_response_from_the_http_cache(tmp_path: Path) -> None:
     project = _project(tmp_path)
     service = FakeScopus(dict(_ONE_PART))

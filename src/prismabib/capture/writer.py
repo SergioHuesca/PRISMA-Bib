@@ -166,10 +166,17 @@ class StoredPage(BaseModel):
 
 
 class PartProgress(BaseModel):
-    """Where a STANDARD part stands: passes finished, and the next unread offset of the next one."""
+    """Where a STANDARD part stands: passes finished, and the next unread offset of the next one.
+
+    ``pass_entries`` and ``pass_base`` are the running count of the unfinished pass (entries kept
+    so far, and the distinct EIDs held when it began), so a pass cut short and resumed in a later
+    call is recorded whole, not from the resumed offset.
+    """
 
     passes_done: int = 0
     next_offset: int = 0
+    pass_entries: int = 0
+    pass_base: int = 0
 
 
 class PassEntry(BaseModel):

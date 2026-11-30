@@ -24,6 +24,7 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
@@ -319,8 +320,14 @@ class _Reader:
             )
 
     def _pass_done(self, index: int, result: PassResult) -> None:
-        self.state.progress[index] = PartProgress(passes_done=result.number)
-        self.state.pass_log.append(_pass_entry(index, result))
+        held = self.state.progress[index]  # the pass's whole count, across any resumed calls
+        whole = replace(
+            result, entries_read=held.pass_entries, new=result.distinct - held.pass_base
+        )
+        self.state.progress[index] = PartProgress(
+            passes_done=result.number, pass_base=result.distinct
+        )
+        self.state.pass_log.append(_pass_entry(index, whole))
         _save_cursor_state(self.run_dir, self.state)
 
     def _keep(self, index: int, pass_number: int, offset: int, page: JsonDict) -> None:
@@ -342,8 +349,12 @@ class _Reader:
                 sha256=digest,
             )
         )
+        held = self.state.progress[index]
         self.state.progress[index] = PartProgress(
-            passes_done=pass_number - 1, next_offset=offset + PAGE_SIZE
+            passes_done=pass_number - 1,
+            next_offset=offset + PAGE_SIZE,
+            pass_entries=held.pass_entries + len(page_entries(page)),
+            pass_base=held.pass_base,
         )
         _save_cursor_state(self.run_dir, self.state)
         self.entries_read += len(page_entries(page))
