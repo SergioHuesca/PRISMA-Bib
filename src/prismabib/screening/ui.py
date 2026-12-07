@@ -48,6 +48,7 @@ side of the wire.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -65,7 +66,7 @@ from prismabib.store.db import connect
 
 if TYPE_CHECKING:
     from prismabib.prisma.events import Decision
-    from prismabib.project import Criteria, Project
+    from prismabib.project import Criteria, ManualScreeningCriteria, Project
     from prismabib.screening.queue import ScreeningQueue
 
 # ---------------------------------------------------------------------------
@@ -73,24 +74,25 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 #: The fields a reviewer sees for every record, in reading order. BUILD_PLAN
-#: line 1074 fixes this list: "Title, abstract, venue, year, doc type, author
-#: keywords. Nothing else." The restriction *is* the feature -- every extra
-#: field is one more cue that is not an eligibility criterion.
+#: line 1074 fixed this list as "Title, abstract, venue, year, doc type, author
+#: keywords. Nothing else."; ADR 0048 moved the venue to the unblinded fields.
+#: The restriction *is* the feature -- every extra field is one more cue that
+#: is not an eligibility criterion.
 VISIBLE_FIELDS: Final[tuple[str, ...]] = (
     "title",
     "abstract",
-    "venue",
     "year",
     "doc_type",
     "keywords",
 )
 
 #: Shown only when ``blind=False``. Author names carry institutional and
-#: seniority signal; citation counts carry the field's own prior about which
-#: papers matter. Neither is an eligibility criterion and both are known to
-#: move human judgement, so they are absent by default rather than merely
-#: de-emphasised.
-UNBLINDED_FIELDS: Final[tuple[str, ...]] = ("authors", "cited_by")
+#: seniority signal; the venue carries the journal's prestige (ADR 0048);
+#: citation counts carry the field's own prior about which papers matter. None
+#: is a screening criterion (venue eligibility is applied before screening, by
+#: ``doc_types.conference_whitelist``) and all are known to move human
+#: judgement, so they are absent by default rather than merely de-emphasised.
+UNBLINDED_FIELDS: Final[tuple[str, ...]] = ("venue", "authors", "cited_by")
 
 
 @dataclass(frozen=True)
@@ -136,9 +138,9 @@ def record_view_model(record: ScreeningRecord, *, blind: bool = True) -> dict[st
 
     Args:
         record: The record to describe.
-        blind: When ``True`` (the default), author names and citation counts
-            are *absent from the returned mapping*, not blanked and not styled
-            away. A field hidden in CSS is one inspect-element from being
+        blind: When ``True`` (the default), the venue, author names and
+            citation counts are *absent from the returned mapping*, not
+            blanked and not styled away. A field hidden in CSS is one inspect-element from being
             seen, and would pass a test that searched the rendered text for
             it; a field that was never put in the model cannot be rendered by
             any later mistake.
@@ -153,12 +155,12 @@ def record_view_model(record: ScreeningRecord, *, blind: bool = True) -> dict[st
     model: dict[str, Any] = {
         "title": record.title,
         "abstract": record.abstract,
-        "venue": record.venue,
         "year": record.year,
         "doc_type": record.doc_type,
         "keywords": list(record.keywords),
     }
     if not blind:
+        model["venue"] = record.venue
         model["authors"] = list(record.authors)
         model["cited_by"] = record.cited_by
     return model
@@ -398,10 +400,32 @@ def progress_markdown(model: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 #: The digits BUILD_PLAN line 1077 numbers the reason palette with. Nine, not
-#: ten: ``0`` would have to mean "the tenth", and a reviewer who has learnt
-#: "the digit is the position" would file the wrong reason the first time they
-#: used it.
+#: ten: ``0`` would have to mean "the tenth". A digit is the code's own number
+#: when the codes allow it (``E8`` is ``8``), else its position; see
+#: :func:`reason_palette`.
 REASON_DIGITS: Final[tuple[str, ...]] = tuple(str(digit) for digit in range(1, 10))
+
+#: A code whose own number can be its key: one trailing digit 1-9 (``E8``, not ``E12``).
+_NUMBERED_CODE: Final = re.compile(r"(?<!\d)([1-9])$")
+
+
+def _screening_block(criteria: Criteria, stage: PrismaStage) -> ManualScreeningCriteria:
+    """The ``criteria.yaml`` block for a human-screened ``stage``.
+
+    Raises:
+        ValidationError: If ``stage`` is not one of the two human-screened
+            stages -- the computed stages have no exclusion vocabulary, so
+            asking for one is a programming error, not an empty palette.
+    """
+    if stage is PrismaStage.TITLE_ABSTRACT:
+        return criteria.manual_abstract
+    if stage is PrismaStage.FULLTEXT:
+        return criteria.manual_fulltext
+    raise ValidationError(
+        f"stage {stage.value!r} is not a screening stage; only "
+        f"{PrismaStage.TITLE_ABSTRACT.value!r} and {PrismaStage.FULLTEXT.value!r} "
+        "have exclusion reason codes."
+    )
 
 
 def reason_palette(criteria: Criteria, stage: PrismaStage) -> dict[str, str]:
@@ -413,31 +437,43 @@ def reason_palette(criteria: Criteria, stage: PrismaStage) -> dict[str, str]:
     whose code is not declared there, so a hard-coded palette would eventually
     offer a button that cannot be used, and omit the code that must be.
 
+    When every code of the stage ends in one digit 1-9 and no two share it,
+    that digit is the key (#529): E8 stays key 8 whether or not the stage
+    declares E7, so a reviewer's keys do not shift between stages.
+
     Args:
         criteria: The project's parsed ``criteria.yaml``.
         stage: Which screening stage's vocabulary to use.
 
     Returns:
-        ``{digit: reason_code}`` in the order the criteria file declares them,
-        for at most the first nine codes. A tenth declared code is reachable
-        by mouse but has no digit; see :data:`REASON_DIGITS`.
+        ``{digit: reason_code}`` ordered by digit. Otherwise ``1``.. ``9`` in
+        the order the criteria file declares the codes, for at most the first
+        nine; a tenth declared code is reachable by mouse but has no digit.
 
     Raises:
         ValidationError: If ``stage`` is not one of the two human-screened
-            stages -- the computed stages have no exclusion vocabulary, so
-            asking for one is a programming error, not an empty palette.
+            stages.
     """
-    if stage is PrismaStage.TITLE_ABSTRACT:
-        codes = criteria.manual_abstract.exclude_reason_codes
-    elif stage is PrismaStage.FULLTEXT:
-        codes = criteria.manual_fulltext.exclude_reason_codes
-    else:
-        raise ValidationError(
-            f"stage {stage.value!r} is not a screening stage; only "
-            f"{PrismaStage.TITLE_ABSTRACT.value!r} and {PrismaStage.FULLTEXT.value!r} "
-            "have exclusion reason codes."
-        )
+    codes = _screening_block(criteria, stage).exclude_reason_codes
+    numbers = [match.group(1) for code in codes if (match := _NUMBERED_CODE.search(code))]
+    if codes and len(numbers) == len(codes) == len(set(numbers)):
+        return dict(sorted(zip(numbers, codes, strict=True)))
     return dict(zip(REASON_DIGITS, codes, strict=False))
+
+
+def reason_meanings(criteria: Criteria, stage: PrismaStage) -> dict[str, str]:
+    """``{code: meaning}`` for ``stage``'s codes written with a meaning in ``criteria.yaml``.
+
+    Raises:
+        ValidationError: If ``stage`` is not one of the two human-screened stages.
+    """
+    return _screening_block(criteria, stage).reason_meanings
+
+
+def reason_label(digit: str, code: str, meanings: Mapping[str, str]) -> str:
+    """``8: E8 Not in English.``, or ``8: E8`` when the code has no meaning."""
+    meaning = meanings.get(code)
+    return f"{digit}: {code} {meaning}" if meaning else f"{digit}: {code}"
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +517,7 @@ KEY_MAP: Final[tuple[KeyBinding, ...]] = (
     KeyBinding("z", "undo", "undo this record's decision, else the last one"),
     KeyBinding("?", "show_help", "show or hide this help"),
     *(
-        KeyBinding(digit, f"reason_{digit}", f"exclusion reason {digit} (after e)")
+        KeyBinding(digit, f"reason_{digit}", f"the exclusion reason with key {digit} (after e)")
         for digit in REASON_DIGITS
     ),
 )
@@ -541,7 +577,11 @@ def keymap_javascript(bindings: Sequence[KeyBinding]) -> str:
     """
 
 
-def help_markdown(bindings: Sequence[KeyBinding]) -> str:
+def help_markdown(
+    bindings: Sequence[KeyBinding],
+    palette: Mapping[str, str] | None = None,
+    meanings: Mapping[str, str] | None = None,
+) -> str:
     """Render the keyboard map as the panel ``?`` shows.
 
     Generated from the same data the dispatch reads rather than written out,
@@ -551,12 +591,22 @@ def help_markdown(bindings: Sequence[KeyBinding]) -> str:
 
     Args:
         bindings: The key map to document.
+        palette: The stage's ``{digit: reason_code}``. When given, the nine
+            digit rows give way to one line per reason key with its code and
+            meaning (#529), so the help says what each key files.
+        meanings: ``{code: meaning}`` for that palette.
 
     Returns:
-        Markdown, one line per binding.
+        Markdown, one line per binding, then the reason keys when a palette is given.
     """
+    shown = [b for b in bindings if palette is None or not b.action.startswith("reason_")]
     lines = ["**Keyboard**", ""]
-    lines += [f"- `{binding.key}` — {binding.help}" for binding in bindings]
+    lines += [f"- `{binding.key}` — {binding.help}" for binding in shown]
+    if palette is not None:
+        lines += ["", "**Exclusion reasons (after e)**", ""]
+        for digit, code in palette.items():
+            meaning = (meanings or {}).get(code)
+            lines.append(f"- `{digit}` — {code} {meaning}" if meaning else f"- `{digit}` — {code}")
     return "\n".join(lines)
 
 
@@ -622,7 +672,7 @@ class Screener:
             queue: The reviewer's queue, already folded and positioned.
             records: Screenable content for (at least) every id in
                 ``queue.pending``, from :func:`load_records`.
-            blind: Hide author names and citation counts (default ``True``).
+            blind: Hide the venue, author names and citation counts (default ``True``).
             clock: Monotonic seconds source for the pace display. Injected
                 because :mod:`prismabib.screening.queue` is deliberately
                 clock-free and a pace that read ``time.monotonic()`` inline
@@ -661,7 +711,12 @@ class Screener:
             sizing_mode="stretch_width",
             renderer_options={"html": False},  # store text is data, never markup
         )
-        self._help_pane = pn.pane.Markdown(help_markdown(KEY_MAP), visible=False)
+        self._meanings = reason_meanings(queue.project.criteria, queue.stage)
+        self._help_pane = pn.pane.Markdown(
+            help_markdown(KEY_MAP, self._palette, self._meanings),
+            visible=False,
+            renderer_options={"html": False},  # meanings come from criteria.yaml: data, not markup
+        )
         self._bridge = KeyboardBridge(height=0, width=0, margin=0)
         self._bridge.param.watch(self._on_keystroke, "keystroke")
         self.refresh()
@@ -1035,7 +1090,9 @@ class Screener:
     def _reason_buttons(self) -> list[pn.widgets.Button]:
         """One button per declared reason code, for the mouse."""
         return [
-            _button(f"{digit}: {code}", _reason_handler(self, digit, arm=True))
+            _button(
+                reason_label(digit, code, self._meanings), _reason_handler(self, digit, arm=True)
+            )
             for digit, code in self._palette.items()
         ]
 
@@ -1153,7 +1210,7 @@ def screener(
         stage: ``"title_abstract"`` or ``"fulltext"``.
         reviewer: Who is screening. Decisions fold per reviewer, so a second
             coder screens the same corpus without seeing the first's calls.
-        blind: Omit author names and citation counts (default ``True``). See
+        blind: Omit the venue, author names and citation counts (default ``True``). See
             :func:`record_view_model` for why the default is on.
 
     Returns:

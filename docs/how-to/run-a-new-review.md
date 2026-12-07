@@ -363,7 +363,7 @@ need focus.
 | Key | Does |
 | --- | --- |
 | `i` | include this record |
-| `e` then `1`–`9` | exclude, under that numbered reason code |
+| `e` then a digit | exclude, under the reason code that digit names (see below) |
 | `u` | unsure — logged, but the record stays in the queue |
 | `n` / `p` | next / previous record, without deciding |
 | `z` | undo: appends a reversal for the previous record and steps back |
@@ -373,17 +373,36 @@ A bare digit does nothing: `e` first is what makes an exclusion two deliberate
 keystrokes, so a hand resting on the number row cannot file exclusions under codes
 nobody chose.
 
-**The numbers beside the digits come from `criteria.yaml`.** The palette is
+**The digits come from `criteria.yaml`.** The palette is
 `manual_abstract.exclude_reason_codes` for `stage="title_abstract"` and
-`manual_fulltext.exclude_reason_codes` for `stage="fulltext"`, numbered `1..9` in
-declaration order. Add a code to the file and it appears the next time the view is
-built — no code change, and no way for the palette to offer a code the log would refuse.
+`manual_fulltext.exclude_reason_codes` for `stage="fulltext"`. Each stage is numbered on its
+own, in one of two ways:
 
-**What the view shows, and what it hides.** Title, abstract, venue, year, document type
-and author keywords. Nothing else — and, by default, *not* author names or citation
-counts. Both are known to move human judgement and neither is an eligibility criterion,
-so they are left out of the view model entirely rather than styled away. Pass
-`blind=False` if your protocol calls for them.
+- If every code in the stage's list ends in a single digit from 1 to 9, and no digit is
+  repeated, each key is the code's own number. `E1` to `E6`, `E8` and `E9` get keys 1 to 6,
+  8 and 9, and key 7 is unused.
+- Otherwise the first nine codes get keys 1 to 9, in the order they are declared. A code
+  after the ninth has no key, but you can still pick it with the mouse. A two-digit code
+  such as `E12` does not count as a code's own number.
+
+An unused digit says `no reason code 7 in criteria.yaml`. It files nothing and leaves the
+`e` armed. Add a code to the file and it appears the next time the view is built, with no code
+change and no way for the palette to offer a code the log would refuse.
+
+**Each reason can carry its meaning.** In `criteria.yaml`, an item of `exclude_reason_codes`
+is a plain code (`- E8`) or a code with its meaning on the same line (`- E8: Not in English.`).
+The meaning appears on each reason button, as `8: E8 Not in English.`, and in the `?` help
+under **Exclusion reasons (after e)**. Quote a meaning that contains `: ` or ` #`, and quote
+any code or meaning that YAML would read as a boolean, number, date or null, such as `"NO"`.
+The Criteria screen shows one reason per line as `E8: Not in English.`, and saving keeps the
+meanings.
+
+**What the view shows, and what it hides.** Title, abstract, year, document type and author
+keywords. In blind mode, which is the default, nothing else. With `blind=False`, the view also
+shows the venue, author names and citation counts. Venue, author names and citation counts
+move human judgement, so blind mode leaves them out of the view model entirely rather than
+styling them away. A venue rule such as `conference_whitelist` is applied before screening,
+so hiding the venue stops no criterion from applying.
 
 **Every decision is on disk before the view moves on**, `fsync`ed, so a kernel death
 costs at most the record on screen. Re-opening the view folds the log and resumes at the

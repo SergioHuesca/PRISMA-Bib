@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("panel")
 
@@ -417,3 +418,55 @@ def test_form__standard_unsealed_save__keeps_the_files_subject_areas(tmp_path: P
     _w(view, "Save Criteria").clicks += 1
 
     assert project.criteria.subject_areas == ["MEDI"]
+
+
+# --- Reason code meanings (#529) ---
+
+LABELLED = {"E1": "Off topic, not the target task.", "E8": "Not in English."}
+
+
+def test_form__labelled_reasons__every_meaning_survives_a_save(project: Project) -> None:
+    form = form_from_criteria(project.criteria) | {
+        "manual_abstract.exclude_reason_codes": (
+            "E1: Off topic, not the target task.\nE2\nE8: Not in English."
+        ),
+    }
+    with service.open_session("demo", root=project.root.parent) as session:
+        service.save_criteria(session, criteria_from_form(form))
+
+    saved = project.criteria.manual_abstract
+    assert saved.exclude_reason_codes == ["E1", "E2", "E8"]
+    assert saved.reason_meanings == LABELLED
+    assert form_from_criteria(project.criteria)["manual_abstract.exclude_reason_codes"] == (
+        "E1: Off topic, not the target task.\nE2\nE8: Not in English."
+    )
+
+
+def test_form__malformed_labelled_reason__message_sits_beside_its_field(project: Project) -> None:
+    view = build_criteria(project)
+    field = _w(view, "Reason codes for excluding at abstract")
+    field.value = "E1: Off topic.\nE1: Not a study."
+    _w(view, "Save Criteria").clicks += 1
+
+    items = list(view)
+    assert "two different meanings" in str(items[items.index(field) + 1].object)
+
+
+def test_save__plain_codes__writes_the_same_bytes_as_before(project: Project) -> None:
+    """Files the app wrote before #529 must still count as written by the app."""
+    criteria = criteria_from_form(form_from_criteria(scaffold_criteria()))
+    old = service._CRITERIA_HEADER + yaml.safe_dump(criteria.model_dump(), sort_keys=False)
+
+    assert service._criteria_text(criteria) == old
+    assert service._written_by_the_app(old.encode("utf-8"))
+
+
+def test_save__non_ascii_meaning__is_written_readable(project: Project) -> None:
+    form = form_from_criteria(project.criteria) | {
+        "manual_abstract.exclude_reason_codes": "E8: No está en inglés."
+    }
+
+    text = service._criteria_text(criteria_from_form(form))
+
+    assert "No está en inglés." in text
+    assert service._written_by_the_app(text.encode("utf-8"))

@@ -31,10 +31,18 @@ import tomllib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic import ValidationError as PydanticValidationError
 
 from prismabib.asjc import KNOWN_ABBREVS
@@ -103,12 +111,84 @@ class DocTypeCriteria(BaseModel):
     conference_whitelist: list[str] = []
 
 
+_QUOTE_HINT = "quote a code or meaning that YAML reads as a boolean, number, date or null"
+_BAD_CODE_CHARACTERS = re.compile(r"[:,\s]")
+
+
+def _split_reason_items(items: list[Any]) -> tuple[list[Any], dict[str, str]]:
+    """Split ``exclude_reason_codes`` items into codes and meanings (#529).
+
+    Only a labelled item (``- E8: Not in English.``) is checked here. A plain
+    item passes through to the ``list[str]`` field and is validated exactly as
+    before, so a criteria version a decision was logged under still replays.
+
+    Raises:
+        ValueError: A labelled item is malformed; the message names it.
+    """
+    codes: list[Any] = []
+    meanings: dict[str, str] = {}
+    for number, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            codes.append(item)
+            continue
+        where = f"exclude_reason_codes item {number} ({item!r})"
+        if len(item) != 1:
+            raise ValueError(
+                f"{where} must give one code and its meaning, as `- E8: Not in English.`"
+            )
+        ((code, meaning),) = item.items()
+        if not isinstance(code, str) or not isinstance(meaning, str):
+            # ValueError, not TypeError: pydantic turns only ValueError into a field message.
+            raise ValueError(f"{where}: {_QUOTE_HINT}.")  # noqa: TRY004
+        if not code.strip() or not meaning.strip():
+            raise ValueError(f"{where} has a blank code or meaning.")
+        if "\n" in meaning:
+            raise ValueError(f"{where}: a meaning must fit on one line, with no new line.")
+        if _BAD_CODE_CHARACTERS.search(code):
+            raise ValueError(f"{where}: a code cannot contain ':', ',' or a space.")
+        if meanings.get(code, meaning) != meaning:
+            raise ValueError(f"{where}: code {code!r} is given two different meanings.")
+        meanings[code] = meaning
+        codes.append(code)
+    return codes, meanings
+
+
 class ManualScreeningCriteria(BaseModel):
-    """A manual-screening block (``manual_abstract`` or ``manual_fulltext``)."""
+    """A manual-screening block (``manual_abstract`` or ``manual_fulltext``).
+
+    An ``exclude_reason_codes`` item is a plain code (``- E8``) or a code with
+    its meaning (``- E8: Not in English.``). The field holds the codes only,
+    so every caller still reads strings; the meanings are in
+    :attr:`reason_meanings`, and a dump writes them back inline.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     exclude_reason_codes: list[str]
+    _reason_meanings: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @property
+    def reason_meanings(self) -> dict[str, str]:
+        """``{code: meaning}`` for the codes written with a meaning."""
+        return dict(self._reason_meanings)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _split_meanings(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        items = data.get("exclude_reason_codes") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return handler(data)  # a model, or a shape the field's own errors describe
+        codes, meanings = _split_reason_items(items)
+        model = handler({**data, "exclude_reason_codes": codes})
+        model._reason_meanings = meanings
+        return model
+
+    @field_serializer("exclude_reason_codes")
+    def _write_meanings(self, codes: list[str]) -> list[str | dict[str, str]]:
+        return [
+            {code: self._reason_meanings[code]} if code in self._reason_meanings else code
+            for code in codes
+        ]
 
 
 class Criteria(BaseModel):

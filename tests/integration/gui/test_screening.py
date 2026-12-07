@@ -143,7 +143,7 @@ def test_blind_mode__second_reviewer__nothing_leaks_into_the_view_model(tmp_path
     flat = json.dumps(blind, default=str)
     assert "Alvarez" not in flat and "417" not in flat and "Bea" not in flat
     assert "other_decisions" not in blind
-    assert set(blind["record"]) == set(ui.VISIBLE_FIELDS)
+    assert set(blind["record"]) == {"title", "abstract", "year", "doc_type", "keywords"}
     assert seen["other_decisions"] == [{"reviewer": "Bea", "decision": "include"}]
     assert "Alvarez" in json.dumps(seen["record"])
 

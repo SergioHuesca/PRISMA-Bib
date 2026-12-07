@@ -132,6 +132,7 @@ nav:
           - "ADR 0045: weekly mutation scope": architecture/adr/0045-weekly-mutation-scope-is-the-prisma-package.md
           - "ADR 0046: undo and cancel rules": architecture/adr/0046-undo-and-cancel-rules.md
           - "ADR 0047: the STANDARD Search view": architecture/adr/0047-standard-search-view.md
+          - "ADR 0048: venue hidden in blind mode": architecture/adr/0048-venue-hidden-in-blind-mode.md
   - Methodology:
       - PRISMA Mapping: methodology/prisma-mapping.md
       - Metric Definitions: methodology/metric-definitions.md
