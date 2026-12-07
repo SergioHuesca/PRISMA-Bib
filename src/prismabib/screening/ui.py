@@ -73,24 +73,25 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 #: The fields a reviewer sees for every record, in reading order. BUILD_PLAN
-#: line 1074 fixes this list: "Title, abstract, venue, year, doc type, author
-#: keywords. Nothing else." The restriction *is* the feature -- every extra
-#: field is one more cue that is not an eligibility criterion.
+#: line 1074 fixed this list as "Title, abstract, venue, year, doc type, author
+#: keywords. Nothing else."; ADR 0048 moved the venue to the unblinded fields.
+#: The restriction *is* the feature -- every extra field is one more cue that
+#: is not an eligibility criterion.
 VISIBLE_FIELDS: Final[tuple[str, ...]] = (
     "title",
     "abstract",
-    "venue",
     "year",
     "doc_type",
     "keywords",
 )
 
 #: Shown only when ``blind=False``. Author names carry institutional and
-#: seniority signal; citation counts carry the field's own prior about which
-#: papers matter. Neither is an eligibility criterion and both are known to
-#: move human judgement, so they are absent by default rather than merely
-#: de-emphasised.
-UNBLINDED_FIELDS: Final[tuple[str, ...]] = ("authors", "cited_by")
+#: seniority signal; the venue carries the journal's prestige (ADR 0048);
+#: citation counts carry the field's own prior about which papers matter. None
+#: is a screening criterion (venue eligibility is applied before screening, by
+#: ``doc_types.conference_whitelist``) and all are known to move human
+#: judgement, so they are absent by default rather than merely de-emphasised.
+UNBLINDED_FIELDS: Final[tuple[str, ...]] = ("venue", "authors", "cited_by")
 
 
 @dataclass(frozen=True)
@@ -136,9 +137,9 @@ def record_view_model(record: ScreeningRecord, *, blind: bool = True) -> dict[st
 
     Args:
         record: The record to describe.
-        blind: When ``True`` (the default), author names and citation counts
-            are *absent from the returned mapping*, not blanked and not styled
-            away. A field hidden in CSS is one inspect-element from being
+        blind: When ``True`` (the default), the venue, author names and
+            citation counts are *absent from the returned mapping*, not
+            blanked and not styled away. A field hidden in CSS is one inspect-element from being
             seen, and would pass a test that searched the rendered text for
             it; a field that was never put in the model cannot be rendered by
             any later mistake.
@@ -153,12 +154,12 @@ def record_view_model(record: ScreeningRecord, *, blind: bool = True) -> dict[st
     model: dict[str, Any] = {
         "title": record.title,
         "abstract": record.abstract,
-        "venue": record.venue,
         "year": record.year,
         "doc_type": record.doc_type,
         "keywords": list(record.keywords),
     }
     if not blind:
+        model["venue"] = record.venue
         model["authors"] = list(record.authors)
         model["cited_by"] = record.cited_by
     return model
@@ -622,7 +623,7 @@ class Screener:
             queue: The reviewer's queue, already folded and positioned.
             records: Screenable content for (at least) every id in
                 ``queue.pending``, from :func:`load_records`.
-            blind: Hide author names and citation counts (default ``True``).
+            blind: Hide the venue, author names and citation counts (default ``True``).
             clock: Monotonic seconds source for the pace display. Injected
                 because :mod:`prismabib.screening.queue` is deliberately
                 clock-free and a pace that read ``time.monotonic()`` inline
@@ -1153,7 +1154,7 @@ def screener(
         stage: ``"title_abstract"`` or ``"fulltext"``.
         reviewer: Who is screening. Decisions fold per reviewer, so a second
             coder screens the same corpus without seeing the first's calls.
-        blind: Omit author names and citation counts (default ``True``). See
+        blind: Omit the venue, author names and citation counts (default ``True``). See
             :func:`record_view_model` for why the default is on.
 
     Returns:

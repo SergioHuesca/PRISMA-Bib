@@ -48,7 +48,7 @@ def build_screening(project: Project, session: service.Session | None = None) ->
     )
     blind = pn.widgets.Checkbox(
         stylesheets=[palette.FIELD_CSS],
-        name="Blind mode: hide author names, citation counts and other reviewers' Decisions",
+        name="Blind mode: hide venues, author names, citation counts and other reviewers' Decisions",
         value=True,
     )
     start = pn.widgets.Button(name="Start screening", button_type="primary")

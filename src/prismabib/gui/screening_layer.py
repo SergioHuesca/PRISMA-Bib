@@ -124,8 +124,8 @@ def screen_model(
 ) -> dict[str, Any]:
     """Everything the screen shows around the current Record, as a plain dict.
 
-    In blind mode the keys for author names, citation counts and other reviewers' Decisions are
-    absent, not blanked.
+    In blind mode the keys for the venue, author names, citation counts and other reviewers'
+    Decisions are absent, not blanked.
     """
     current = queue.current
     model: dict[str, Any] = {
