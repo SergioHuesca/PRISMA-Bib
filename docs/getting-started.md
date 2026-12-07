@@ -160,8 +160,8 @@ Open **Criteria**. The form shows the years from step 2 as **Include from year**
 to year**, along with the other rules.
 
 - An empty list means no restriction on that rule. Leave the lists empty for this walkthrough.
-- **Reason codes for excluding at abstract screening**: one code per line, or separated by commas. A line can also give the code's meaning, as `E8: Not in English.`. Keep one reason per line when it has a meaning; the meaning is saved and shown on the reason button.
-  These are the exclusion reasons offered in step 8. The first code is number 1. Edit the starter
+- **Reason codes for excluding at abstract screening (CODE or CODE: meaning, one per line)**: one code per line, or separated by commas. A line can also give the code's meaning, as `E8: Not in English.`. Keep one reason per line when it has a meaning; the meaning is saved and shown on the reason button.
+  These are the exclusion reasons offered in step 8. A code ending in its own digit 1 to 9 gets that key when every code does; otherwise the first code is key 1. Edit the starter
   codes before you screen.
 - **Criteria version (MAJOR.MINOR.PATCH)**: the app does not change it for you. Raise it whenever you
   change a rule, for example from `0.1.0` to `0.1.1`, as the command line walkthrough does.

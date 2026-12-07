@@ -713,7 +713,9 @@ class Screener:
         )
         self._meanings = reason_meanings(queue.project.criteria, queue.stage)
         self._help_pane = pn.pane.Markdown(
-            help_markdown(KEY_MAP, self._palette, self._meanings), visible=False
+            help_markdown(KEY_MAP, self._palette, self._meanings),
+            visible=False,
+            renderer_options={"html": False},  # meanings come from criteria.yaml: data, not markup
         )
         self._bridge = KeyboardBridge(height=0, width=0, margin=0)
         self._bridge.param.watch(self._on_keystroke, "keystroke")
