@@ -74,7 +74,11 @@ def criteria(*, abstract_codes: tuple[str, ...], fulltext_codes: tuple[str, ...]
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("field", "expected"),
-    [("authors", ["Alvarez, Rosa", "Novak, Petr"]), ("cited_by", 417)],
+    [
+        ("authors", ["Alvarez, Rosa", "Novak, Petr"]),
+        ("cited_by", 417),
+        ("venue", "Journal of Synthetic Testing"),
+    ],
 )
 def test_screener__blind_mode__omits_authors_and_citations_from_view_model(
     field: str, expected: object
@@ -99,16 +103,18 @@ def test_screener__blind_mode__omits_authors_and_citations_from_view_model(
 
 @pytest.mark.unit
 def test_record_view_model__blind__carries_exactly_the_minimal_field_set() -> None:
-    """ "Title, abstract, venue, year, doc type, author keywords. Nothing else."
+    """Title, abstract, year, doc type, author keywords. Nothing else.
 
-    BUILD_PLAN line 1074 fixes the list, and the restriction is the feature:
+    BUILD_PLAN line 1074 fixed the list and ADR 0048 took the venue out of it
+    (#528). The literal set, not ``ui.VISIBLE_FIELDS``: a test that compared
+    the model with the constant it is built from could not fail. The restriction is the feature:
     every extra field is another cue that is not an eligibility criterion. An
     equality on the key set is what makes adding one a failing test rather
     than a judgement call in review.
     """
     model = ui.record_view_model(RECORD, blind=True)
 
-    assert set(model) == set(ui.VISIBLE_FIELDS)
+    assert set(model) == {"title", "abstract", "year", "doc_type", "keywords"}
 
 
 @pytest.mark.unit
@@ -123,9 +129,10 @@ def test_record_markdown__blind_view_model__renders_every_visible_field() -> Non
 
     assert all(
         str(value) in markdown
-        for value in (RECORD.title, RECORD.abstract, RECORD.venue, RECORD.year, RECORD.doc_type)
+        for value in (RECORD.title, RECORD.abstract, RECORD.year, RECORD.doc_type)
     )
     assert all(term in markdown for term in RECORD.keywords)
+    assert str(RECORD.venue) not in markdown
 
 
 @pytest.mark.unit
@@ -348,7 +355,7 @@ def test_help_markdown__lists_every_binding_with_its_key() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("shown", ["Alvarez, Rosa", "417"])
+@pytest.mark.parametrize("shown", ["Alvarez, Rosa", "417", "Journal of Synthetic Testing"])
 def test_record_markdown__unblinded_view_model__shows_authors_and_citations(shown: str) -> None:
     """``blind=False`` has to actually show them, or the toggle is theatre.
 

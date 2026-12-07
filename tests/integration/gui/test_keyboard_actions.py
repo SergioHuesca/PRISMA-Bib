@@ -224,7 +224,9 @@ def test_delete_store__every_action__is_native_and_labelled(tmp_path: Path) -> N
 
 def test_screening__every_action__is_native_and_labelled(tmp_path: Path) -> None:
     view = build_screening(make_project(tmp_path))
-    blind = "Blind mode: hide author names, citation counts and other reviewers' Decisions"
+    blind = (
+        "Blind mode: hide venues, author names, citation counts and other reviewers' Decisions"
+    )
     check_screen(view, {sl.REVIEWER_LABEL, "Stage", blind, "Start screening"})
 
 
