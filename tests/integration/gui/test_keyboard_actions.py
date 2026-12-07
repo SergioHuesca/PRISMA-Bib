@@ -17,6 +17,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("panel")
 
@@ -233,6 +234,27 @@ def test_screener__every_action__is_native_and_labelled(tmp_path: Path) -> None:
     view = screener.view()
     buttons = {f"{d}: {code}" for d, code in screener.palette.items()} | set(SCREENING_BUTTONS)
     check_screen(view, buttons)
+
+
+def test_screener__labelled_numbered_codes__buttons_carry_meanings_and_key_is_the_number(
+    tmp_path: Path,
+) -> None:
+    """#529: key 8 is E8 even with no E7, and each button says what its code means."""
+    project = make_project(tmp_path)
+    path = project.root / "criteria.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["manual_abstract"]["exclude_reason_codes"] = ["E1", {"E8": "Not in English."}]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    screener = sl.open_screening(project, PrismaStage.TITLE_ABSTRACT, "Ada")
+    labels = {b.name for b in screener.view().select(pn.widgets.Button)}
+    help_pane = next(
+        m for m in screener.view().select(pn.pane.Markdown) if "Keyboard" in str(m.object)
+    )
+
+    assert screener.palette == {"1": "E1", "8": "E8"}
+    assert {"1: E1", "8: E8 Not in English."} <= labels
+    assert "`8` — E8 Not in English." in str(help_pane.object)
 
 
 def test_screener__every_keyboard_key__has_a_mouse_button(tmp_path: Path) -> None:
