@@ -530,7 +530,9 @@ _BACKUP_LIMIT = 10_000  # backup names tried before a save refuses (a test patch
 
 
 def _criteria_text(criteria: Criteria) -> str:
-    return _CRITERIA_HEADER + yaml.safe_dump(criteria.model_dump(), sort_keys=False)
+    return _CRITERIA_HEADER + yaml.safe_dump(
+        criteria.model_dump(), sort_keys=False, allow_unicode=True
+    )
 
 
 def _written_by_the_app(current: bytes) -> bool:

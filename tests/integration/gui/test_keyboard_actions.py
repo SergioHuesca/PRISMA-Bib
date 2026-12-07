@@ -70,8 +70,8 @@ CRITERIA_FIELDS = (
     "Include document types (codes such as ar, re, cp; empty = any)",
     "Conference proceedings to keep (name fragments)",
     "Include languages (empty = any)",
-    "Reason codes for excluding at abstract screening",
-    "Reason codes for excluding at full-text screening",
+    "Reason codes for excluding at abstract screening (CODE or CODE: meaning, one per line)",
+    "Reason codes for excluding at full-text screening (CODE or CODE: meaning, one per line)",
 )
 SCREENING_BUTTONS = ("include (i)", "unsure (u)", "undo (z)", "prev (p)", "next (n)", "help (?)")
 

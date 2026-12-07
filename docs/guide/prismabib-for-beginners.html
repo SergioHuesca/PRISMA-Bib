@@ -316,7 +316,8 @@ winget install --id Git.Git -e --source winget</pre>
 
 <h3>Save the Criteria</h3>
 <p>The Criteria screen holds the rules that a Record must meet to stay in the review, and the reason codes you pick when you exclude a Record. Enter the reason codes for abstract screening in <strong>Reason codes for excluding at abstract screening</strong>, one per line. Full-text screening has its own list, in <strong>Reason codes for excluding at full-text screening</strong>.</p>
-<p>In the Screener you press <em>e</em> and then a number key to choose a reason. The first code in the list is key 1, the second is key 2, and so on up to key 9. A code after the ninth has no number key, but you can still pick it with the mouse.</p>
+<p>Each line can also give the code's meaning after a colon, such as <code>E8: Not in English.</code>. The screen then shows the meaning on the reason button, and the <q>?</q> help lists every reason with its meaning.</p>
+<p>In the Screener you press <em>e</em> and then a number key to choose a reason. If every code in the list ends in its own digit from 1 to 9 and no digit repeats, the key is that digit: <code>E8</code> is key 8, and key 7 is then unused. Otherwise the first code is key 1, the second is key 2, and so on up to key 9. A code after the ninth has no number key, but you can still pick it with the mouse.</p>
 <p>Enter the version in <strong>Criteria version (MAJOR.MINOR.PATCH)</strong> as three numbers separated by dots, for example 1.0.0. Raise the version whenever you change a rule, so that the history of your rules stays clear. The comments in the criteria file also ask you to commit each change to git.</p>
 <p>Press <strong>Save Criteria</strong>. The screen confirms the save with the version you entered:</p>
 <pre class="output">Criteria version 1.0.0 saved to criteria.yaml.</pre>
@@ -417,13 +418,13 @@ Pages done: 1. Records seen: 100 of 108.</pre>
 <p>The table is redrawn when you press <strong>Refresh the Flow counts</strong>. Press it after each session of screening to see your Decisions move the right lines.</p>
 <h3>Screen the Records</h3>
 <p>Open the Screening step and press <strong>Start screening</strong>. Before you press it, check the name in the field <strong>Reviewer (recorded on every Decision you make here)</strong>. The field starts with the reviewer name you entered when you created the Project. If the Project has no such name, it starts with the name saved in Settings. Every Decision you make here carries the name in this field.</p>
-<p>Keep <strong>Blind mode: hide author names, citation counts and other reviewers' Decisions</strong> ticked. It is on by default. While it is on, the screen hides author names, citation counts and the Decisions of other reviewers, so that they do not sway your judgement. The header then reads <q>Blind mode: on</q>.</p>
+<p>Keep <strong>Blind mode: hide venues, author names, citation counts and other reviewers' Decisions</strong> ticked. It is on by default. While it is on, the screen hides the venue, the author names, the citation counts and the Decisions of other reviewers, so that they do not sway your judgement. The year and the document type stay visible. The header then reads <q>Blind mode: on</q>.</p>
 <p>The keys below do the same as the buttons next to them. A key acts only when you are not typing in a text box. Inside a text box, the key is typed as text.</p>
 <table>
 <thead><tr><th>Key</th><th>What it does</th><th>Button on screen</th></tr></thead>
 <tbody>
 <tr><td><code>i</code></td><td>Include the Record.</td><td><strong>include (i)</strong></td></tr>
-<tr><td><code>e</code></td><td>Exclude the Record. Press <code>e</code>, then the number of the reason (1 to 9). A number pressed on its own only reminds you to press <code>e</code> first.</td><td>No single button. Use the numbered reason buttons, one for each of the first nine reason codes in your Criteria.</td></tr>
+<tr><td><code>e</code></td><td>Exclude the Record. Press <code>e</code>, then the key of the reason (a digit from 1 to 9). A number pressed on its own only reminds you to press <code>e</code> first.</td><td>No single button. Use the reason buttons, one for each reason code in your Criteria, each labelled with its key, code and meaning, such as <code>8: E8 Not in English.</code></td></tr>
 <tr><td><code>u</code></td><td>Mark the Record as unsure. It stays in the queue.</td><td>unsure (u)</td></tr>
 <tr><td><code>n</code></td><td>Go to the next Record without deciding.</td><td>next (n)</td></tr>
 <tr><td><code>p</code></td><td>Go back to the previous Record without deciding.</td><td>prev (p)</td></tr>
@@ -842,7 +843,8 @@ winget install --id Git.Git -e --source winget</pre>
 
 <h3>Guardar los criterios</h3>
 <p>La pantalla Criteria contiene las reglas que un Record debe cumplir para seguir en la revisión, y los códigos de motivo que eliges al excluir un Record. Escribe los códigos de motivo para el cribado de resúmenes en <strong>Reason codes for excluding at abstract screening</strong>, uno por línea. El cribado de texto completo tiene su propia lista, en <strong>Reason codes for excluding at full-text screening</strong>.</p>
-<p>En el Screener pulsas <em>e</em> y luego una tecla numérica para elegir un motivo. El primer código de la lista es la tecla 1, el segundo la tecla 2, y así hasta la tecla 9. Un código después del noveno no tiene tecla numérica, pero puedes elegirlo con el ratón.</p>
+<p>Cada línea también puede dar el significado del código después de dos puntos, por ejemplo <code>E8: Not in English.</code>. La pantalla muestra entonces el significado en el botón del motivo, y la ayuda <q>?</q> enumera cada motivo con su significado.</p>
+<p>En el Screener pulsas <em>e</em> y luego una tecla numérica para elegir un motivo. Si todos los códigos de la lista terminan en su propio dígito del 1 al 9 y ningún dígito se repite, la tecla es ese dígito: <code>E8</code> es la tecla 8, y la tecla 7 queda sin uso. Si no, el primer código es la tecla 1, el segundo la tecla 2, y así hasta la tecla 9. Un código después del noveno no tiene tecla numérica, pero puedes elegirlo con el ratón.</p>
 <p>Escribe la versión en <strong>Criteria version (MAJOR.MINOR.PATCH)</strong> como tres números separados por puntos, por ejemplo 1.0.0. Sube la versión cada vez que cambies una regla, para que el historial de tus reglas siga claro. Los comentarios del archivo de criterios también piden guardar cada cambio en git.</p>
 <p>Pulsa <strong>Save Criteria</strong>. La pantalla confirma el guardado con la versión que escribiste:</p>
 <pre class="output">Criteria version 1.0.0 saved to criteria.yaml.</pre>
@@ -943,13 +945,13 @@ Pages done: 1. Records seen: 100 of 108.</pre>
 <p>La tabla se vuelve a dibujar cuando pulsas <strong>Refresh the Flow counts</strong>. Pulsa el botón al terminar cada sesión de revisión para ver cómo se mueven las líneas con tus Decisions.</p>
 <h3>Revisar los Records</h3>
 <p>Abre el paso Screening y pulsa <strong>Start screening</strong>. Antes de pulsarlo, revisa el nombre en el campo <strong>Reviewer (recorded on every Decision you make here)</strong>. El campo empieza con el nombre de revisor que escribiste al crear el Project. Si el Project no tiene ese nombre, empieza con el nombre guardado en Settings. Cada Decision que tomes aquí lleva el nombre de este campo.</p>
-<p>Deja marcada la casilla <strong>Blind mode: hide author names, citation counts and other reviewers' Decisions</strong>. Viene activada por defecto. Mientras está activada, la pantalla oculta los nombres de los autores, los recuentos de citas y las Decisions de otros revisores, para que no influyan en tu juicio. La cabecera dice entonces <q>Blind mode: on</q>.</p>
+<p>Deja marcada la casilla <strong>Blind mode: hide venues, author names, citation counts and other reviewers' Decisions</strong>. Viene activada por defecto. Mientras está activada, la pantalla oculta el venue, los nombres de los autores, los recuentos de citas y las Decisions de otros revisores, para que no influyan en tu juicio. El año y el tipo de documento siguen visibles. La cabecera dice entonces <q>Blind mode: on</q>.</p>
 <p>Las teclas de la tabla hacen lo mismo que los botones que están junto a ellas. Una tecla funciona solo cuando no estás escribiendo en un cuadro de texto. Dentro de un cuadro de texto, la tecla se escribe como texto.</p>
 <table>
 <thead><tr><th>Tecla</th><th>Qué hace</th><th>Botón en pantalla</th></tr></thead>
 <tbody>
 <tr><td><code>i</code></td><td>Incluye el Record.</td><td><strong>include (i)</strong></td></tr>
-<tr><td><code>e</code></td><td>Excluye el Record. Pulsa <code>e</code> y luego el número del motivo (del 1 al 9). Un número pulsado solo te recuerda que antes hay que pulsar <code>e</code>.</td><td>No hay un botón único. Usa los botones numerados de motivo, uno por cada uno de los nueve primeros códigos de motivo de tus Criteria.</td></tr>
+<tr><td><code>e</code></td><td>Excluye el Record. Pulsa <code>e</code> y luego la tecla del motivo (un dígito del 1 al 9). Un número pulsado solo te recuerda que antes hay que pulsar <code>e</code>.</td><td>No hay un botón único. Usa los botones de motivo, uno por cada código de motivo de tus Criteria, cada uno con su tecla, código y significado, por ejemplo <code>8: E8 Not in English.</code></td></tr>
 <tr><td><code>u</code></td><td>Marca el Record como Unsure. Se queda en la cola.</td><td>unsure (u)</td></tr>
 <tr><td><code>n</code></td><td>Pasa al Record siguiente sin decidir.</td><td>next (n)</td></tr>
 <tr><td><code>p</code></td><td>Vuelve al Record anterior sin decidir.</td><td>prev (p)</td></tr>

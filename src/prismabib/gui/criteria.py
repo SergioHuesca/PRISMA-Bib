@@ -16,8 +16,8 @@ _LABELS = {
     "doc_types.include": "Include document types (codes such as ar, re, cp; empty = any)",
     "doc_types.conference_whitelist": "Conference proceedings to keep (name fragments)",
     "languages": "Include languages (empty = any)",
-    "manual_abstract.exclude_reason_codes": "Reason codes for excluding at abstract screening",
-    "manual_fulltext.exclude_reason_codes": "Reason codes for excluding at full-text screening",
+    "manual_abstract.exclude_reason_codes": "Reason codes for excluding at abstract screening (CODE or CODE: meaning, one per line)",
+    "manual_fulltext.exclude_reason_codes": "Reason codes for excluding at full-text screening (CODE or CODE: meaning, one per line)",
 }
 
 

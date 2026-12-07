@@ -57,14 +57,39 @@ def _lines(text: str) -> list[str]:
     return [item.strip() for line in text.splitlines() for item in line.split(",") if item.strip()]
 
 
+def _reasons(text: str) -> list[str | dict[str, str]]:
+    """Reason codes from the form (#529): a line ``E8: Not in English.`` is one code and meaning.
+
+    A meaning may hold commas, so a line with a colon is never split on them; other lines
+    split on commas and new lines, as every list field does.
+    """
+    items: list[str | dict[str, str]] = []
+    for line in text.splitlines():
+        code, colon, meaning = line.partition(":")
+        if colon:
+            items.append({code.strip(): meaning.strip()})
+        else:
+            items += _lines(line)
+    return items
+
+
 def form_from_criteria(criteria: Criteria) -> dict[str, str]:
-    """The form's text for each field (lists one item per line)."""
+    """The form's text for each field (lists one item per line; a reason with its meaning)."""
     out = {}
     for key in FIELDS:
         value: object = criteria
         for part in key.split("."):
             value = getattr(value, part)
         out[key] = "\n".join(value) if isinstance(value, list) else str(value)
+    for block, key in (
+        (criteria.manual_abstract, FIELDS[7]),
+        (criteria.manual_fulltext, FIELDS[8]),
+    ):
+        meanings = block.reason_meanings
+        out[key] = "\n".join(
+            f"{code}: {meanings[code]}" if code in meanings else code
+            for code in block.exclude_reason_codes
+        )
     return out
 
 
@@ -72,6 +97,8 @@ def _field_for(loc: tuple[int | str, ...]) -> str:
     dotted = ".".join(str(part) for part in loc)
     if dotted == "temporal":  # the window check (end before start) belongs beside the end year
         return "temporal.year_end"
+    if dotted in ("manual_abstract", "manual_fulltext"):  # a malformed reason item (#529)
+        return dotted + ".exclude_reason_codes"
     return next((k for k in FIELDS if dotted == k or dotted.startswith(k + ".")), "form")
 
 
@@ -92,10 +119,10 @@ def criteria_from_form(form: dict[str, str]) -> Criteria:
             "conference_whitelist": _lines(form["doc_types.conference_whitelist"]),
         },
         "manual_abstract": {
-            "exclude_reason_codes": _lines(form["manual_abstract.exclude_reason_codes"])
+            "exclude_reason_codes": _reasons(form["manual_abstract.exclude_reason_codes"])
         },
         "manual_fulltext": {
-            "exclude_reason_codes": _lines(form["manual_fulltext.exclude_reason_codes"])
+            "exclude_reason_codes": _reasons(form["manual_fulltext.exclude_reason_codes"])
         },
         "subject_areas": _lines(form["subject_areas"]),
         "languages": _lines(form["languages"]),

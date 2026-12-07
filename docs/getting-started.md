@@ -160,7 +160,7 @@ Open **Criteria**. The form shows the years from step 2 as **Include from year**
 to year**, along with the other rules.
 
 - An empty list means no restriction on that rule. Leave the lists empty for this walkthrough.
-- **Reason codes for excluding at abstract screening**: one code per line, or separated by commas.
+- **Reason codes for excluding at abstract screening**: one code per line, or separated by commas. A line can also give the code's meaning, as `E8: Not in English.`. Keep one reason per line when it has a meaning; the meaning is saved and shown on the reason button.
   These are the exclusion reasons offered in step 8. The first code is number 1. Edit the starter
   codes before you screen.
 - **Criteria version (MAJOR.MINOR.PATCH)**: the app does not change it for you. Raise it whenever you
@@ -233,8 +233,8 @@ output. The numbers come from the same function, so they match.
 
 Open **Screening**. The reviewer field, labelled **Reviewer (recorded on every Decision you make
 here)**, starts with the name you gave in step 1. Leave the stage on **Title and abstract**.
-**Blind mode** is on by default, which hides author names, citation counts and other reviewers'
-Decisions. Click **Start screening**. The app loads the Records and then shows the Screener.
+**Blind mode** is on by default, which hides venues, author names, citation counts and other
+reviewers' Decisions. Year and document type stay visible. Click **Start screening**. The app loads the Records and then shows the Screener.
 
 If the Criteria or the store are not ready, the step lists what to finish first. The screen also
 shows an Actor line. The library sets it when the Source mode changes. It is not the name on your
@@ -246,7 +246,7 @@ log before the next Record appears. You can use the keyboard, or the buttons bes
 | Key | Button | What it does |
 | --- | --- | --- |
 | `i` | **include (i)** | Includes the Record. |
-| `e`, then a number | One **N: code** button for each reason | Excludes the Record under that reason. The button does it in one click. |
+| `e`, then a number | One button for each reason, such as **8: E8 Not in English.** | Excludes the Record under that reason. The button does it in one click. The button shows the key, the code and its meaning, if it has one. |
 | `u` | **unsure (u)** | Marks the Record unsure. It stays in the queue. |
 | `n` / `p` | **next (n)** / **prev (p)** | Moves without deciding. |
 | `z` | **undo (z)** | Undoes your Decision on the Record on screen. See the note below. |
@@ -762,18 +762,31 @@ uv run panel serve notebooks/01_screen_title_abstract.ipynb --show
 
 In bash, put both variables in front of the command on one line. Without the slug the notebook
 shows a red **Screening cannot start** message that names the reason. The screen opens with
-author names and citation counts absent, not hidden: the view does not receive them. The notebook uses the default. To show them, call `screener(..., blind=False)` yourself.
+venues, author names and citation counts absent, not hidden: the view does not receive them. The notebook uses the default. To show them, call `screener(..., blind=False)` yourself.
 
 The keys come from the notebook's key map:
 
 | Key | What it does |
 | --- | --- |
 | `i` | Include this record. |
-| `e`, then a digit | Exclude it. The digit picks the reason from the palette. `1` is the first code under `manual_abstract` in `criteria.yaml`. |
+| `e`, then a digit | Exclude it. The digit picks the reason from the palette. Which digit goes with which code is set out below the table. |
 | `u` | Mark unsure. The record stays in the queue. |
 | `n` / `p` | Move to the next or previous record without deciding. |
 | `z` | Undo this record's decision. With no decision on the record, undo the last one. |
-| `?` | Show or hide the help. |
+| `?` | Show or hide the help. The help lists each reason's key, code and meaning. |
+
+The digits come from `manual_abstract.exclude_reason_codes` in `criteria.yaml` for title and
+abstract screening. Full text uses `manual_fulltext.exclude_reason_codes`, numbered on its own.
+Each list gets its keys in one of two ways:
+
+- If every code in the list ends in a single digit from 1 to 9, and no digit is repeated, the
+  key is the code's own number. `E1` to `E6`, `E8` and `E9` get keys 1 to 6, 8 and 9, and key 7
+  is unused.
+- Otherwise the first nine codes get keys 1 to 9, in the order they are written in the file,
+  as before. A code after the ninth has no key, but you can still pick it with the mouse.
+
+An unused digit says `no reason code 7 in criteria.yaml`. It files nothing and leaves the `e`
+armed, so the next key can still be a valid digit. A wrong key cannot exclude a record.
 
 Screen about ten records. The goal is to see how the keys behave, not to finish the review.
 
@@ -1219,6 +1232,20 @@ that stage is refused, which is what keeps the diagram's exclusion breakdown
 pre-registered rather than invented mid-screening. The template ships PRISMA-conventional
 starters — edit them to the reasons your review actually distinguishes.
 
+Each item in `exclude_reason_codes` is either a plain code, such as `- E8`, or a code with
+its meaning on the same line, such as `- E8: Not in English.` The meaning appears on each
+reason button and in the `?` help under **Exclusion reasons (after e)**. Quote a meaning
+that contains `: ` or ` #`, and quote any code or meaning that YAML would read as a boolean,
+number, date or null, such as `"NO"`:
+
+```yaml
+manual_abstract:
+  exclude_reason_codes:
+    - OFF_TOPIC
+    - E8: "Not in English: the full text is in another language."
+    - "NO"
+```
+
 ### `search` — capture Layer 0
 
 ```bash
@@ -1305,8 +1332,9 @@ closing the tab costs at most the record on screen.
 
 Three things on that screen are deliberate and worth knowing before you rely on them:
 
-- **Author names and citation counts are absent**, not hidden. Both move human judgement
-  and neither is an eligibility criterion. Pass `blind=False` if your protocol says
+- **Venues, author names and citation counts are absent**, not hidden. They move human
+  judgement. A venue rule such as `conference_whitelist` is applied before you screen, so
+  hiding the venue stops no criterion from applying. Pass `blind=False` if your protocol says
   otherwise.
 - **The order is seeded from your project slug** and is uncorrelated with citation count,
   so you are not calibrating on the most-cited papers first. It is stable as your set of records
