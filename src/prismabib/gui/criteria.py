@@ -48,6 +48,11 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
     # A locked Subject areas field keeps the file's value on save (see `subject_areas_note`).
     reason = cm.subject_areas_note(project)
     notes = {"subject_areas": reason} if reason else {}
+    forward = pn.widgets.Checkbox(
+        name="Send Unsure records to full-text screening",
+        value=values[cm.UNSURE_TO_FULLTEXT] == "true",
+        disabled=bool(lock),
+    )
     for key in cm.FIELDS:
         cls = pn.widgets.TextAreaInput if key in cm.LIST_FIELDS else pn.widgets.TextInput
         widgets[key] = cls(
@@ -58,6 +63,8 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
         )
         errors[key] = pn.pane.Markdown(notes.get(key, ""))
         rows += [widgets[key], errors[key]]
+        if key == "manual_abstract.exclude_reason_codes":  # ADR 0049, beside its stage's codes
+            rows.append(forward)
     save = pn.widgets.Button(name="Save Criteria", button_type="primary", disabled=bool(lock))
 
     def submit(_: object) -> None:
@@ -65,7 +72,9 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
             pane.object = notes.get(key, "")
         status.object = ""
         try:
-            criteria = cm.criteria_from_form({k: str(w.value or "") for k, w in widgets.items()})
+            form = {k: str(w.value or "") for k, w in widgets.items()}
+            form[cm.UNSURE_TO_FULLTEXT] = "true" if forward.value else "false"
+            criteria = cm.criteria_from_form(form)
             before = set(service.criteria_backups(project))
             with service.session_for(project, session) as active:
                 path = service.save_criteria(active, criteria, loaded=loaded[0])
