@@ -302,7 +302,7 @@ def test_flow_diagram__every_text_line__is_drawn_inside_its_own_box() -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("unsure_to_fulltext", "label"), [(False, "unsure"), (True, "undone or not yet screened")]
+    ("unsure_to_fulltext", "label"), [(False, "; unsure"), (True, "undone or not yet screened")]
 )
 def test_flow_diagram__title_abstract_leftover__label_follows_the_opt_in(
     unsure_to_fulltext: bool, label: str
@@ -311,7 +311,8 @@ def test_flow_diagram__title_abstract_leftover__label_follows_the_opt_in(
     svg = flow_diagram_svg(DISTINCT_COUNTS, title="T", unsure_to_fulltext=unsure_to_fulltext)
 
     text = box_text(svg, "title-abstract")
-    assert re.search(rf"; {label}: 74(?!\d)", text), text
+    assert re.search(rf"{label}: 74(?!\d)", text), text
+    assert re.search(r"excluded at title/abstract: 11(?!\d)", text), text
 
 
 @pytest.mark.integration

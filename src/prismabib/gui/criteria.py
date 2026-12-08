@@ -48,10 +48,14 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
     # A locked Subject areas field keeps the file's value on save (see `subject_areas_note`).
     reason = cm.subject_areas_note(project)
     notes = {"subject_areas": reason} if reason else {}
-    forward = pn.widgets.Checkbox(
-        name="Send Unsure records to full-text screening",
-        value=values[cm.UNSURE_TO_FULLTEXT] == "true",
+    # A one-option group, not a Checkbox, so a screen reader hears the label (#383).
+    forward_label = "Send Unsure records to full-text screening"
+    forward = pn.widgets.CheckBoxGroup(
+        name=forward_label,
+        options=[forward_label],
+        value=[forward_label] if values[cm.UNSURE_TO_FULLTEXT] == "true" else [],
         disabled=bool(lock),
+        stylesheets=[palette.FIELD_CSS],
     )
     for key in cm.FIELDS:
         cls = pn.widgets.TextAreaInput if key in cm.LIST_FIELDS else pn.widgets.TextInput
@@ -73,7 +77,7 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
         status.object = ""
         try:
             form = {k: str(w.value or "") for k, w in widgets.items()}
-            form[cm.UNSURE_TO_FULLTEXT] = str(bool(forward.value)).lower()
+            form[cm.UNSURE_TO_FULLTEXT] = str(bool(forward.value)).lower()  # [] or [label]
             criteria = cm.criteria_from_form(form)
             before = set(service.criteria_backups(project))
             with service.session_for(project, session) as active:

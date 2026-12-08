@@ -165,7 +165,10 @@ def test_keys__every_action__is_native_and_labelled(tmp_path: Path) -> None:
 
 def test_criteria__every_action__is_native_and_labelled(tmp_path: Path) -> None:
     project = make_project(tmp_path)
-    check_screen(build_criteria(project), {*CRITERIA_FIELDS, "Save Criteria"})
+    check_screen(
+        build_criteria(project),
+        {*CRITERIA_FIELDS, "Send Unsure records to full-text screening", "Save Criteria"},
+    )
 
 
 def test_query__every_action__is_native_and_labelled(tmp_path: Path) -> None:

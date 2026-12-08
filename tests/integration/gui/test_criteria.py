@@ -72,13 +72,13 @@ FORWARD = "Send Unsure records to full-text screening"
 def test_form__forward_unsure_ticked__saved_and_shown_ticked_again(project: Project) -> None:
     """ADR 0049 (#534): the checkbox writes the key, and a reopened form shows it."""
     view = build_criteria(project)
-    assert _w(view, FORWARD).value is False
-    _w(view, FORWARD).value = True
+    assert _w(view, FORWARD).value == []
+    _w(view, FORWARD).value = [FORWARD]
     _w(view, "Save Criteria").clicks += 1
 
     assert project.criteria.manual_abstract.unsure_to_fulltext is True
     assert "unsure_to_fulltext: true" in (project.root / "criteria.yaml").read_text("utf-8")
-    assert _w(build_criteria(project), FORWARD).value is True
+    assert _w(build_criteria(project), FORWARD).value == [FORWARD]
 
 
 def test_form__forward_unsure_left_unticked__writes_no_key(project: Project) -> None:
