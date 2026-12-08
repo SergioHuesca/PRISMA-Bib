@@ -130,6 +130,11 @@ _OPTIONAL_PREFIX = "methods."
 _OPTIONAL_KEYS: frozenset[str] = frozenset({"flow.unsure_forwarded_title_abstract"})
 
 
+def _optional(key: str) -> bool:
+    """Whether a manuscript may leave ``key`` uncited."""
+    return key.startswith(_OPTIONAL_PREFIX) or key in _OPTIONAL_KEYS
+
+
 def fill_manuscript(text: str, numbers: Mapping[str, Any], *, escape_latex: bool = False) -> str:
     """Substitute every placeholder in ``text`` from ``numbers``.
 
@@ -191,11 +196,7 @@ def fill_manuscript(text: str, numbers: Mapping[str, Any], *, escape_latex: bool
         out_lines.append(_PLACEHOLDER.sub(replace, line))
 
     # `methods.*` snippets are optional: a template without registrations has nothing to say.
-    unused = {
-        key
-        for key in numbers
-        if key not in cited and not key.startswith(_OPTIONAL_PREFIX) and key not in _OPTIONAL_KEYS
-    }
+    unused = {key for key in numbers if key not in cited and not _optional(key)}
     if unknown or unused:
         problems: list[str] = []
         if unknown:

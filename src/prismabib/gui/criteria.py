@@ -73,7 +73,7 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
         status.object = ""
         try:
             form = {k: str(w.value or "") for k, w in widgets.items()}
-            form[cm.UNSURE_TO_FULLTEXT] = "true" if forward.value else "false"
+            form[cm.UNSURE_TO_FULLTEXT] = str(bool(forward.value)).lower()
             criteria = cm.criteria_from_form(form)
             before = set(service.criteria_backups(project))
             with service.session_for(project, session) as active:
