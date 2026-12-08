@@ -93,10 +93,10 @@ One of the numbered units (0 to 11) in which the tool itself is built and releas
 _Avoid_: stage on its own
 
 **Undo**:
-Withdrawing your own latest decision on the record on screen. It is logged as a new unsure decision that supersedes the earlier one, so the record counts as unsure, not unscreened. Both decisions stay in the decision log. Undo never withdraws another reviewer's decision.
+Withdrawing your own latest decision on the record on screen. It is logged as a new unsure decision that supersedes the earlier one, so the record counts as unsure, not unscreened. Both decisions stay in the decision log. Undo never withdraws another reviewer's decision. An undo never sends a record on to full-text screening, even when the setting below is on (ADR 0049).
 
 **Unsure**:
-A logged decision that keeps the record in the queue. It never counts as inclusion.
+A logged decision that keeps the record in the queue. It never counts as inclusion. At title and abstract, an unsure decision sends the record on to full-text screening only when `manual_abstract.unsure_to_fulltext` is on in `criteria.yaml` (ADR 0049). A chosen unsure does, and an undo's unsure never does. With the setting off, an unsure record stays at title and abstract.
 
 **Unscreened**:
 A record in the queue with no decision logged at the current screening stage. The flow output prints unsure and unscreened on one line, but they are different states.

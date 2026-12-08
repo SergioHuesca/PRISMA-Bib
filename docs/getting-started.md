@@ -890,7 +890,7 @@ uv run prismabib export baseball-pitch
 Exported baseball-pitch to <projects root>\baseball-pitch\exports
   figures                         2
   table renderings               18
-  numbers.json keys              74
+  numbers.json keys              75
   git commit              <first 12 characters of the commit>
 ```
 
@@ -1382,7 +1382,7 @@ What that append guarantees:
 - Nothing is ever edited or deleted. Changing your mind means appending a new event; the
   fold key is `(stage, record_id, reviewer)`, so the later event supersedes the earlier one
   for that key and nobody else's decision is touched.
-- `"unsure"` never resolves to inclusion. It keeps the record in the queue.
+- `"unsure"` never resolves to inclusion. It keeps the record in the queue. By default, a title/abstract `"unsure"` does not go on to full-text screening. If your protocol sends unsure records to full text, set `manual_abstract.unsure_to_fulltext: true` in `criteria.yaml` before you screen, or see [Amend Eligibility Criteria](how-to/amend-eligibility-criteria.md) to turn it on later. An undo never sends a record on (ADR 0049).
 
 ### `flow` — the PRISMA 2020 counts
 

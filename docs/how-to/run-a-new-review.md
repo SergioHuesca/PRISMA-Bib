@@ -190,6 +190,11 @@ manual_fulltext:
 The `exclude_reason_codes` lists are a closed vocabulary: an exclusion citing an
 undeclared code is refused. Edit the starters to the reasons your review distinguishes.
 
+The setting `manual_abstract.unsure_to_fulltext` is off by default. Leave it out unless your
+protocol sends a record marked unsure at title and abstract on to full-text screening. Then add
+`unsure_to_fulltext: true` under `manual_abstract` ([Amend Eligibility Criteria](amend-eligibility-criteria.md)
+explains the key, and how to turn it on after screening has begun). See [ADR 0049](../architecture/adr/0049-unsure-to-fulltext-opt-in.md).
+
 Commit both files. Criteria history is resolved from git alone
 ([Amend Eligibility Criteria](amend-eligibility-criteria.md)), so an uncommitted version
 cannot be replayed.
@@ -364,7 +369,7 @@ need focus.
 | --- | --- |
 | `i` | include this record |
 | `e` then a digit | exclude, under the reason code that digit names (see below) |
-| `u` | unsure — logged, but the record stays in the queue |
+| `u` | unsure — logged. The record stays in the queue, or goes on to full-text screening if `manual_abstract.unsure_to_fulltext` is on |
 | `n` / `p` | next / previous record, without deciding |
 | `z` | undo: appends a reversal for the previous record and steps back |
 | `?` | show or hide the keyboard map |

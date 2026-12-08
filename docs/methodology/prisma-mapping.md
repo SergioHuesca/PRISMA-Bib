@@ -124,7 +124,11 @@ that happen to have been tried:
 `unsure` never resolves to inclusion at any stage: `manual_abstract_set` and
 `manual_fulltext_set` admit only an aggregated `"include"`, so a record whose current
 aggregated decision is `"unsure"` — or that has no decision logged yet — cannot appear in
-`C`. BUILD_PLAN requires this to be asserted by Hypothesis property tests over generated
+`C`. By default, a title/abstract `"unsure"` also does not reach full-text screening. An opt-in
+changes that: with `manual_abstract.unsure_to_fulltext: true` in `criteria.yaml` (default `false`), a record
+whose aggregated title/abstract decision is `"unsure"` enters `M_abs` when some reviewer's latest title/abstract
+event is a chosen `unsure`. An undo never forwards a record, and a full-text `unsure` still never reaches `C`.
+See [ADR 0049](../architecture/adr/0049-unsure-to-fulltext-opt-in.md). BUILD_PLAN requires this to be asserted by Hypothesis property tests over generated
 event streams containing `unsure` at any position, not by examples alone.
 
 ## Why `A` and `L` are computed, never logged
@@ -177,6 +181,7 @@ Every number in the diagram is one field of the frozen dataclass
 | Records excluded (title/abstract screening) | `excluded_title_abstract` | `engine._aggregate_record_decisions` at `PrismaStage.TITLE_ABSTRACT` | Records in `L` whose aggregated decision is `"exclude"` |
 | *No PRISMA box* — screened but unresolved | `unsure_title_abstract` | `flow.compute_flow_counts` (partition remainder) | `after_language - excluded_title_abstract - retrieved_fulltext`: aggregated `"unsure"`, or nothing logged yet. See [ADR 0007](../architecture/adr/0007-flow-counts-unsure-fields.md) |
 | Reports sought for retrieval / Reports assessed for eligibility | `retrieved_fulltext` | `engine.manual_abstract_set` | `|M_abs|` |
+| Same box, of which unsure at title/abstract | `unsure_forwarded_title_abstract` | `flow.compute_flow_counts` | Records in `M_abs` whose aggregated title/abstract decision is `"unsure"`. Always `0` unless `manual_abstract.unsure_to_fulltext` is on. Part of `retrieved_fulltext`. See [ADR 0049](../architecture/adr/0049-unsure-to-fulltext-opt-in.md) |
 | Reports excluded, with reasons | `excluded_fulltext` (`dict[str, int]`) | `engine._aggregate_record_decisions` at `PrismaStage.FULLTEXT` | Records in `M_abs` aggregated to `"exclude"`, grouped by `reason_code` |
 | *No PRISMA box* — assessed but unresolved | `unsure_fulltext` | `flow.compute_flow_counts` (partition remainder) | `retrieved_fulltext - sum(excluded_fulltext.values()) - included` |
 | Studies included in review | `included` | `engine.corpus` | `|C| = |M_full|` |
