@@ -50,6 +50,7 @@ CONSISTENT = FlowCounts(
     excluded_title_abstract=20,
     unsure_title_abstract=5,
     retrieved_fulltext=60,
+    unsure_forwarded_title_abstract=0,
     excluded_fulltext={"INACCESSIBLE": 7, "NOT_PRIMARY_RESEARCH": 8},
     unsure_fulltext=5,
     included=40,
@@ -232,6 +233,7 @@ def test_flow_counts__one_registration__identity_closes_with_registered_term() -
         excluded_title_abstract=0,
         unsure_title_abstract=1294,
         retrieved_fulltext=1,
+        unsure_forwarded_title_abstract=0,
         excluded_fulltext={},
         unsure_fulltext=0,
         included=1,
@@ -276,6 +278,7 @@ def test_flow_counts__empty_excluded_fulltext_breakdown__still_closes() -> None:
         excluded_title_abstract=0,
         unsure_title_abstract=0,
         retrieved_fulltext=3,
+        unsure_forwarded_title_abstract=0,
         excluded_fulltext={},
         unsure_fulltext=0,
         included=3,
@@ -320,6 +323,12 @@ def test_flow_counts__instances_with_equal_fields__compare_equal() -> None:
             id="title-abstract-remainder-absorbs-an-overstated-exclusion",
         ),
         pytest.param(
+            dataclasses.replace(CONSISTENT, unsure_forwarded_title_abstract=-1),
+            "unsure_forwarded_title_abstract",
+            -1,
+            id="forwarded-unsure-count",
+        ),
+        pytest.param(
             dataclasses.replace(CONSISTENT, included=48, unsure_fulltext=-3),
             "unsure_fulltext",
             -3,
@@ -349,6 +358,24 @@ def test_flow_counts__a_negative_count__is_rejected_naming_the_field_and_its_val
     message = str(excinfo.value)
     assert f"{field_name} is negative: {value}" in message
     assert "does not hold" not in message
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("forwarded", "raises"), [(60, False), (61, True)])
+def test_flow_counts__forwarded_unsure__may_not_exceed_retrieved_fulltext(
+    forwarded: int, raises: bool
+) -> None:
+    """ADR 0049: forwarded unsure Records are a part of the 60 sought for full text."""
+    counts = dataclasses.replace(CONSISTENT, unsure_forwarded_title_abstract=forwarded)
+
+    if not raises:
+        assert counts.assert_consistent() is None
+        return
+    with pytest.raises(ValidationError) as excinfo:
+        counts.assert_consistent()
+    assert "unsure_forwarded_title_abstract (61) exceeds retrieved_fulltext (60)" in str(
+        excinfo.value
+    )
 
 
 @pytest.mark.unit
@@ -417,6 +444,7 @@ def test_flow_counts__every_count_zero__is_not_treated_as_negative() -> None:
         excluded_title_abstract=0,
         unsure_title_abstract=0,
         retrieved_fulltext=0,
+        unsure_forwarded_title_abstract=0,
         excluded_fulltext={"INACCESSIBLE": 0},
         unsure_fulltext=0,
         included=0,

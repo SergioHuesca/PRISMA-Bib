@@ -27,6 +27,7 @@
   "flow.registered": 0,
   "flow.removed_other_reasons": 0,
   "flow.retrieved_fulltext": 10,
+  "flow.unsure_forwarded_title_abstract": 0,
   "flow.unsure_fulltext": 2,
   "flow.unsure_title_abstract": 80,
   "methods.cascade.abstract.conflicts": 0,

@@ -395,7 +395,11 @@ def export_project(
     # Everything that can raise is computed before the first deletion, so a failed
     # export leaves the previous exports/ intact.
     svg = flow_diagram_svg(
-        counts, title=project.title, orphaned_decisions=len(orphans), mode=project.source_mode
+        counts,
+        title=project.title,
+        orphaned_decisions=len(orphans),
+        mode=project.source_mode,
+        unsure_to_fulltext=project.criteria.manual_abstract.unsure_to_fulltext,
     )
     flow_csv = to_csv(_flow_source_rows(counts))
     rendered = [

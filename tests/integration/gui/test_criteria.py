@@ -18,6 +18,7 @@ from prismabib.gui import service
 from prismabib.gui.criteria import build_criteria
 from prismabib.gui.criteria_model import (
     STANDARD_SUBJECT_REASON,
+    UNSURE_TO_FULLTEXT,
     CriteriaFormError,
     criteria_from_form,
     form_from_criteria,
@@ -63,6 +64,36 @@ def test_form__saved__writes_criteria_the_library_reads_back(project: Project) -
     assert saved.manual_abstract.exclude_reason_codes == ["OFF_TOPIC", "TOO_OLD"]
     assert "saved" in _text(view)
     assert not (project.root / "criteria.yaml.tmp").exists()
+
+
+FORWARD = "Send Unsure records to full-text screening"
+
+
+def test_form__forward_unsure_ticked__saved_and_shown_ticked_again(project: Project) -> None:
+    """ADR 0049 (#534): the checkbox writes the key, and a reopened form shows it."""
+    view = build_criteria(project)
+    assert _w(view, FORWARD).value == []
+    _w(view, FORWARD).value = [FORWARD]
+    _w(view, "Save Criteria").clicks += 1
+
+    assert project.criteria.manual_abstract.unsure_to_fulltext is True
+    assert "unsure_to_fulltext: true" in (project.root / "criteria.yaml").read_text("utf-8")
+    assert _w(build_criteria(project), FORWARD).value == [FORWARD]
+
+
+def test_form__forward_unsure_left_unticked__writes_no_key(project: Project) -> None:
+    """Guard: the default is not written, so older files keep their bytes."""
+    view = build_criteria(project)
+    _w(view, "Save Criteria").clicks += 1
+
+    assert "unsure_to_fulltext" not in (project.root / "criteria.yaml").read_text("utf-8")
+
+
+def test_model__forward_unsure__survives_a_form_round_trip(project: Project) -> None:
+    on = criteria_from_form(form_from_criteria(project.criteria) | {UNSURE_TO_FULLTEXT: "true"})
+
+    assert form_from_criteria(on)[UNSURE_TO_FULLTEXT] == "true"
+    assert criteria_from_form(form_from_criteria(on)).manual_abstract.unsure_to_fulltext is True
 
 
 HAND_EDITED = """\

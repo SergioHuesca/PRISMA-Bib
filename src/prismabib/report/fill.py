@@ -125,6 +125,15 @@ def _require_mapping(numbers: object) -> Mapping[str, Any]:
 #: Keys under this prefix may go uncited without tripping the unused-key check.
 _OPTIONAL_PREFIX = "methods."
 
+#: Single keys that may go uncited. ADR 0049's count is 0 for every project
+#: without the opt-in, so requiring it would break every existing template.
+_OPTIONAL_KEYS: frozenset[str] = frozenset({"flow.unsure_forwarded_title_abstract"})
+
+
+def _optional(key: str) -> bool:
+    """Whether a manuscript may leave ``key`` uncited."""
+    return key.startswith(_OPTIONAL_PREFIX) or key in _OPTIONAL_KEYS
+
 
 def fill_manuscript(text: str, numbers: Mapping[str, Any], *, escape_latex: bool = False) -> str:
     """Substitute every placeholder in ``text`` from ``numbers``.
@@ -158,7 +167,7 @@ def fill_manuscript(text: str, numbers: Mapping[str, Any], *, escape_latex: bool
     Raises:
         FillError: If the manuscript cites a key ``numbers`` does not define,
             or if ``numbers`` defines a key the manuscript never cites (``methods.*``
-            keys are optional and exempt). The
+            keys and ``flow.unsure_forwarded_title_abstract`` are optional and exempt). The
             message lists both sets in sorted order.
         ValidationError: If ``numbers`` is not a mapping of scalars.
     """
@@ -187,7 +196,7 @@ def fill_manuscript(text: str, numbers: Mapping[str, Any], *, escape_latex: bool
         out_lines.append(_PLACEHOLDER.sub(replace, line))
 
     # `methods.*` snippets are optional: a template without registrations has nothing to say.
-    unused = {key for key in numbers if key not in cited and not key.startswith(_OPTIONAL_PREFIX)}
+    unused = {key for key in numbers if key not in cited and not _optional(key)}
     if unknown or unused:
         problems: list[str] = []
         if unknown:

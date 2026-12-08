@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import threading
 from collections.abc import Iterator
@@ -35,6 +36,7 @@ from tests.integration.capture.test_registrations import (
 )
 from tests.integration.gui.helpers import returns_while_held, wait_for
 from tests.integration.gui.test_home import unlabelled_controls
+from tests.integration.report.test_flow_diagram import DISTINCT_COUNTS
 from tests.prisma_helpers import CorpusSpec, RecordSpec, build_project
 from tests.store_helpers import write_sealed_openalex_run
 
@@ -109,6 +111,20 @@ def test_flow_rows__same_numbers_as_the_cli(tmp_path: Path) -> None:
 
     assert screen_numbers(project) == cli_numbers(project)
     assert len(screen_numbers(project)) > 10
+
+
+def test_flow_rows__unsure_to_fulltext_on__labels_follow_the_cli() -> None:
+    """ADR 0049: the leftover label changes and the forwarded count gets its own line."""
+    counts = dataclasses.replace(DISTINCT_COUNTS, unsure_forwarded_title_abstract=16)
+
+    rows = {r.label: r for r in fl.flow_rows(counts, mode="scopus", unsure_to_fulltext=True)}
+
+    assert rows["Undone or not yet screened (title and abstract)"].value == 74
+    assert rows["of which unsure at title and abstract"].value == 16
+    assert rows["of which unsure at title and abstract"].indent
+    assert "Unsure or not yet screened (title and abstract)" not in rows
+    off = {r.label for r in fl.flow_rows(counts, mode="scopus")}
+    assert "Unsure or not yet screened (title and abstract)" in off
 
 
 def test_register__then_rebuild__own_line_and_identified_unchanged(tmp_path: Path) -> None:

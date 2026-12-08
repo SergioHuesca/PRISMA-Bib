@@ -203,12 +203,25 @@ def _note_text(x: int, y: int, lines: Sequence[str]) -> str:
     )
 
 
+def _title_abstract_leftover(counts: FlowCounts, *, unsure_to_fulltext: bool) -> list[str]:
+    """The title/abstract box's exclusion line(s).
+
+    With ADR 0049's opt-in the leftover gets its own line: "undone or not yet screened"
+    does not fit beside the exclusion count inside the box's fixed width.
+    """
+    excluded = f"excluded at title/abstract: {counts.excluded_title_abstract}"
+    if unsure_to_fulltext:
+        return [excluded, f"undone or not yet screened: {counts.unsure_title_abstract}"]
+    return [f"{excluded}; unsure: {counts.unsure_title_abstract}"]
+
+
 def flow_diagram_svg(
     counts: FlowCounts,
     *,
     title: str,
     orphaned_decisions: int = 0,
     mode: SourceMode = "scopus+openalex",
+    unsure_to_fulltext: bool = False,
 ) -> str:
     """Render ``counts`` as a PRISMA 2020 flow diagram.
 
@@ -222,6 +235,9 @@ def flow_diagram_svg(
             a :class:`FlowCounts` field and not an arithmetic term.
         mode: The project's source mode (ADR 0042). Only ``openalex`` changes the output, by
             naming OpenAlex in the identification box; both Scopus modes keep the Scopus label.
+        unsure_to_fulltext: The project's ``manual_abstract.unsure_to_fulltext``
+            (ADR 0049). On, the title/abstract leftover is labelled "undone or
+            not yet screened", because a chosen unsure was forwarded.
 
     Returns:
         A complete SVG document as text. The same ``counts`` and ``title``
@@ -263,10 +279,14 @@ def flow_diagram_svg(
             "title-abstract",
             [
                 f"Reports sought for retrieval (n = {counts.retrieved_fulltext})",
-                (
-                    f"excluded at title/abstract: {counts.excluded_title_abstract}; "
-                    f"unsure: {counts.unsure_title_abstract}"
+                # ADR 0049: drawn only when non-zero, like `registered`, so a project
+                # without the opt-in renders the same bytes as before the field existed.
+                *(
+                    [f"of which unsure at title/abstract: {counts.unsure_forwarded_title_abstract}"]
+                    if counts.unsure_forwarded_title_abstract
+                    else []
                 ),
+                *_title_abstract_leftover(counts, unsure_to_fulltext=unsure_to_fulltext),
             ],
         ),
         (

@@ -27,6 +27,7 @@ import time_machine
 
 from prismabib.errors import ValidationError
 from prismabib.prisma import engine
+from prismabib.prisma.events import UNDO_NOTE_PREFIX
 from prismabib.prisma.flow import FlowCounts, compute_flow_counts
 from prismabib.prisma.log import DecisionLog
 from prismabib.project import Project
@@ -243,6 +244,7 @@ def test_flow_counts__project_with_no_runs__is_every_count_zero(tmp_path: Path) 
         excluded_title_abstract=0,
         unsure_title_abstract=0,
         retrieved_fulltext=0,
+        unsure_forwarded_title_abstract=0,
         excluded_fulltext={},
         unsure_fulltext=0,
         included=0,
@@ -261,6 +263,46 @@ def test_flow_counts__unscreened_project__every_eligible_record_is_unsure(
 
     assert counts.unsure_title_abstract == 7
     assert counts.retrieved_fulltext == 0
+    assert counts.assert_consistent() is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("opt_in", "retrieved", "forwarded", "leftover"),
+    [(True, 3, 2, 3), (False, 1, 0, 5)],
+    ids=["opt-in", "default"],
+)
+def test_flow_counts__chosen_unsure_at_title_abstract__counted_inside_sought(
+    tmp_path: Path, opt_in: bool, retrieved: int, forwarded: int, leftover: int
+) -> None:
+    """ADR 0049: 7 Records -- 1 include, 2 chosen unsure, 1 undone, 1 exclude, 2 unscreened."""
+    records = [RecordSpec(number=index) for index in range(1, 8)]
+    spec = CorpusSpec(records=records, criteria=CriteriaSpec(unsure_to_fulltext=opt_in))
+    project = build_project(tmp_path, spec, slug="forward")
+    log = DecisionLog(project, id_factory=SeededIdFactory(seed=0, prefix="id"))
+    plan = [
+        ("include", None, ""),
+        ("unsure", None, ""),
+        ("unsure", None, ""),
+        ("unsure", None, f"{UNDO_NOTE_PREFIX}id-0"),
+        ("exclude", "OFF_TOPIC", ""),
+    ]
+    for record, (decision, reason_code, note) in zip(records, plan, strict=False):
+        log.append(
+            stage=PrismaStage.TITLE_ABSTRACT,
+            record_id=record.record_id,
+            reviewer="kp",
+            decision=decision,  # type: ignore[arg-type]
+            reason_code=reason_code,
+            note=note,
+        )
+
+    counts = compute_flow_counts(project)
+
+    assert counts.retrieved_fulltext == retrieved
+    assert counts.unsure_forwarded_title_abstract == forwarded
+    assert counts.unsure_title_abstract == leftover
+    assert counts.excluded_title_abstract == 1
     assert counts.assert_consistent() is None
 
 

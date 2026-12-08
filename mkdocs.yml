@@ -133,6 +133,7 @@ nav:
           - "ADR 0046: undo and cancel rules": architecture/adr/0046-undo-and-cancel-rules.md
           - "ADR 0047: the STANDARD Search view": architecture/adr/0047-standard-search-view.md
           - "ADR 0048: venue hidden in blind mode": architecture/adr/0048-venue-hidden-in-blind-mode.md
+          - "ADR 0049: unsure records to full-text screening": architecture/adr/0049-unsure-to-fulltext-opt-in.md
   - Methodology:
       - PRISMA Mapping: methodology/prisma-mapping.md
       - Metric Definitions: methodology/metric-definitions.md

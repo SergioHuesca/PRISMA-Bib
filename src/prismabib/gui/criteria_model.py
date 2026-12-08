@@ -28,6 +28,9 @@ FIELDS: Final = (
     "manual_fulltext.exclude_reason_codes",
 )
 LIST_FIELDS: Final = FIELDS[3:]
+#: The ADR 0049 checkbox (#534). Kept out of FIELDS, whose order the indexes above rely on;
+#: the form carries it as ``"true"`` or ``"false"``.
+UNSURE_TO_FULLTEXT: Final = "manual_abstract.unsure_to_fulltext"
 
 
 class CriteriaFormError(ValidationError):
@@ -90,6 +93,7 @@ def form_from_criteria(criteria: Criteria) -> dict[str, str]:
             f"{code}: {meanings[code]}" if code in meanings else code
             for code in block.exclude_reason_codes
         )
+    out[UNSURE_TO_FULLTEXT] = str(criteria.manual_abstract.unsure_to_fulltext).lower()
     return out
 
 
@@ -119,7 +123,8 @@ def criteria_from_form(form: dict[str, str]) -> Criteria:
             "conference_whitelist": _lines(form["doc_types.conference_whitelist"]),
         },
         "manual_abstract": {
-            "exclude_reason_codes": _reasons(form["manual_abstract.exclude_reason_codes"])
+            "exclude_reason_codes": _reasons(form["manual_abstract.exclude_reason_codes"]),
+            "unsure_to_fulltext": form.get(UNSURE_TO_FULLTEXT, "false") == "true",
         },
         "manual_fulltext": {
             "exclude_reason_codes": _reasons(form["manual_fulltext.exclude_reason_codes"])

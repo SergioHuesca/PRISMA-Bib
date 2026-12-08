@@ -77,6 +77,7 @@ DISTINCT_COUNTS = FlowCounts(
     excluded_title_abstract=11,
     unsure_title_abstract=74,
     retrieved_fulltext=23,
+    unsure_forwarded_title_abstract=16,
     excluded_fulltext={"INACCESSIBLE": 3, "NOT_PRIMARY_RESEARCH": 7},
     unsure_fulltext=4,
     included=9,
@@ -106,6 +107,10 @@ FIELD_TO_LABEL = {
     ),
     "unsure_title_abstract": ("title-abstract", r"unsure: {value}(?!\d)"),
     "retrieved_fulltext": ("title-abstract", r"sought for retrieval \(n = {value}\)"),
+    "unsure_forwarded_title_abstract": (
+        "title-abstract",
+        r"of which unsure at title/abstract: {value}(?!\d)",
+    ),
     "unsure_fulltext": ("fulltext", r"unsure at full text: {value}(?!\d)"),
     "included": ("fulltext", r"included in review \(n = {value}\)"),
 }
@@ -293,6 +298,31 @@ def test_flow_diagram__every_text_line__is_drawn_inside_its_own_box() -> None:
             f"box {box_id!r} spans y={top}..{top + height} but has text baselines at "
             f"{outside} -- that text is drawn outside its box, over the arrows"
         )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("unsure_to_fulltext", "label"), [(False, "; unsure"), (True, "undone or not yet screened")]
+)
+def test_flow_diagram__title_abstract_leftover__label_follows_the_opt_in(
+    unsure_to_fulltext: bool, label: str
+) -> None:
+    """ADR 0049: with the opt-in, the leftover holds only undone and unscreened Records."""
+    svg = flow_diagram_svg(DISTINCT_COUNTS, title="T", unsure_to_fulltext=unsure_to_fulltext)
+
+    text = box_text(svg, "title-abstract")
+    assert re.search(rf"{label}: 74(?!\d)", text), text
+    assert re.search(r"excluded at title/abstract: 11(?!\d)", text), text
+
+
+@pytest.mark.integration
+def test_flow_diagram__no_forwarded_unsure__draws_no_line() -> None:
+    """Guard: a count of 0 renders the bytes the diagram had before ADR 0049."""
+    svg = flow_diagram_svg(
+        dataclasses.replace(DISTINCT_COUNTS, unsure_forwarded_title_abstract=0), title="T"
+    )
+
+    assert "of which unsure" not in svg
 
 
 @pytest.mark.integration

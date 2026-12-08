@@ -37,6 +37,7 @@ import yaml
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     ModelWrapValidatorHandler,
     PrivateAttr,
     field_serializer,
@@ -191,6 +192,18 @@ class ManualScreeningCriteria(BaseModel):
         ]
 
 
+class ManualAbstractCriteria(ManualScreeningCriteria):
+    """The ``manual_abstract`` block: a manual-screening block plus ADR 0049's opt-in.
+
+    ``unsure_to_fulltext: true`` sends a Record whose title/abstract Decision
+    is a chosen ``unsure`` on to full-text screening (ADR 0049). It is refused
+    under ``manual_fulltext``, which has no later stage. It is left out of the
+    dump while false, so a file without the line is written back byte for byte.
+    """
+
+    unsure_to_fulltext: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class Criteria(BaseModel):
     """The machine-readable Inclusion/Exclusion Matrix (BUILD_PLAN §3.1, lines 342-366).
 
@@ -207,7 +220,7 @@ class Criteria(BaseModel):
     subject_areas: list[str]
     doc_types: DocTypeCriteria
     languages: list[str]
-    manual_abstract: ManualScreeningCriteria
+    manual_abstract: ManualAbstractCriteria
     manual_fulltext: ManualScreeningCriteria
 
     @field_validator("subject_areas")
@@ -973,6 +986,8 @@ def _criteria_config_error(path: Path, exc: PydanticValidationError) -> ConfigEr
         suggestion = difflib.get_close_matches(key, valid, n=1, cutoff=0.6)
         where = f"{block}.{key}" if block else key
         hint = f"; did you mean {suggestion[0]!r}?" if suggestion else ""
+        if where == "manual_fulltext.unsure_to_fulltext":
+            hint = "; it belongs under manual_abstract (full text is the last stage)"
         unknown.append(f"  - {where} is not a criteria.yaml key{hint}\n    valid here: {valid}")
 
     if not unknown:
@@ -1008,7 +1023,7 @@ def _valid_keys_at(block: str) -> set[str]:
         "": Criteria,
         "temporal": TemporalCriteria,
         "doc_types": DocTypeCriteria,
-        "manual_abstract": ManualScreeningCriteria,
+        "manual_abstract": ManualAbstractCriteria,
         "manual_fulltext": ManualScreeningCriteria,
     }
     model = models.get(block)

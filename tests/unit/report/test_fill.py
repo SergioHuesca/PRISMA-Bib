@@ -43,6 +43,17 @@ def test_fill__unknown_key__raises_naming_it() -> None:
 
 
 @pytest.mark.unit
+def test_fill__forwarded_unsure_key_uncited__is_optional() -> None:
+    """A template written before ADR 0049 still fills: the new count may go uncited."""
+    text = fill_manuscript(
+        "We screened {{corpus.size}} records.",
+        {"corpus.size": 96, "flow.unsure_forwarded_title_abstract": 0},
+    )
+
+    assert text == "We screened 96 records."
+
+
+@pytest.mark.unit
 def test_fill__unused_key__raises_naming_it() -> None:
     """The reverse drift: a number that stopped being cited.
 

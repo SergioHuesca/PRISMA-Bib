@@ -29,6 +29,7 @@ from prismabib.errors import ConfigError
 from prismabib.project import (
     Criteria,
     DocTypeCriteria,
+    ManualAbstractCriteria,
     ManualScreeningCriteria,
     Project,
     TemporalCriteria,
@@ -183,7 +184,7 @@ def test_project__criteria__parses_real_criteria_yaml(tmp_path: Path) -> None:
             conference_whitelist=["CVPR", "ICCV", "ECCV", "WACV", "AAAI"],
         ),
         languages=["English"],
-        manual_abstract=ManualScreeningCriteria(
+        manual_abstract=ManualAbstractCriteria(
             exclude_reason_codes=[
                 "REVIEW_OR_SURVEY",
                 "BIBLIOMETRIC_STUDY",
@@ -348,6 +349,64 @@ def test_criteria__unknown_nested_key__names_the_block_it_appeared_in(
     message = str(excinfo.value)
     assert "temporal.year_step" in message
     assert "year_start" in message
+
+
+@pytest.mark.integration
+def test_criteria__unsure_to_fulltext_absent__defaults_off_and_is_not_dumped(
+    tmp_path: Path,
+) -> None:
+    """A file without the ADR 0049 line must load and write back unchanged (#532)."""
+    project = Project.init("unsure-off", title="Unsure Off", root=tmp_path)
+    _write_criteria(project, "")
+
+    criteria = project.criteria
+
+    assert criteria.manual_abstract.unsure_to_fulltext is False
+    assert criteria.model_dump()["manual_abstract"] == {"exclude_reason_codes": []}
+
+
+@pytest.mark.integration
+def test_criteria__unsure_to_fulltext_under_manual_abstract__loads_and_is_dumped(
+    tmp_path: Path,
+) -> None:
+    project = Project.init("unsure-on", title="Unsure On", root=tmp_path)
+    (project.root / "criteria.yaml").write_text(
+        _VALID_CRITERIA.replace(
+            "manual_abstract: {exclude_reason_codes: []}",
+            "manual_abstract: {exclude_reason_codes: [], unsure_to_fulltext: true}",
+        ),
+        encoding="utf-8",
+    )
+
+    criteria = project.criteria
+
+    assert criteria.manual_abstract.unsure_to_fulltext is True
+    assert criteria.model_dump()["manual_abstract"] == {
+        "exclude_reason_codes": [],
+        "unsure_to_fulltext": True,
+    }
+
+
+@pytest.mark.integration
+def test_criteria__unsure_to_fulltext_under_manual_fulltext__is_refused_with_a_pointer(
+    tmp_path: Path,
+) -> None:
+    """Full text is the last stage, so the opt-in has no meaning there (ADR 0049)."""
+    project = Project.init("unsure-ft", title="Unsure FT", root=tmp_path)
+    (project.root / "criteria.yaml").write_text(
+        _VALID_CRITERIA.replace(
+            "manual_fulltext: {exclude_reason_codes: []}",
+            "manual_fulltext: {exclude_reason_codes: [], unsure_to_fulltext: true}",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        _ = project.criteria
+
+    message = str(excinfo.value)
+    assert "manual_fulltext.unsure_to_fulltext" in message
+    assert "belongs under manual_abstract" in message
 
 
 @pytest.mark.integration

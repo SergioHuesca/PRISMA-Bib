@@ -69,8 +69,12 @@ _AUTOMATED: dict[str, str] = {
 }
 
 
-def flow_rows(counts: FlowCounts, *, mode: str) -> list[FlowRow]:
-    """The report's lines in the CLI's order, in the researcher's words (included studies)."""
+def flow_rows(counts: FlowCounts, *, mode: str, unsure_to_fulltext: bool = False) -> list[FlowRow]:
+    """The report's lines in the CLI's order, in the researcher's words (included studies).
+
+    ``unsure_to_fulltext`` is the project's ``manual_abstract.unsure_to_fulltext``
+    (ADR 0049), which changes the title/abstract leftover's label.
+    """
     source = "OpenAlex meta.count" if mode == "openalex" else "Scopus total_results"
     rows = [FlowRow(f"Records identified ({source})", counts.identified)]
     if counts.registered:  # its own line, never part of Identified
@@ -87,8 +91,24 @@ def flow_rows(counts: FlowCounts, *, mode: str) -> list[FlowRow]:
         FlowRow("Excluded by language", counts.excluded_language, True),
         FlowRow("Remaining, to title and abstract screening", counts.after_language),
         FlowRow("Excluded at title and abstract", counts.excluded_title_abstract, True),
-        FlowRow("Unsure or not yet screened (title and abstract)", counts.unsure_title_abstract),
+        FlowRow(
+            "Undone or not yet screened (title and abstract)"
+            if unsure_to_fulltext
+            else "Unsure or not yet screened (title and abstract)",
+            counts.unsure_title_abstract,
+        ),
         FlowRow("Sought for full-text retrieval", counts.retrieved_fulltext),
+        *(
+            [
+                FlowRow(
+                    "of which unsure at title and abstract",
+                    counts.unsure_forwarded_title_abstract,
+                    indent=True,
+                )
+            ]
+            if counts.unsure_forwarded_title_abstract
+            else []
+        ),
         FlowRow("Excluded at full text", sum(counts.excluded_fulltext.values()), True),
         *(
             FlowRow(f"Reason {reason}", n, indent=True)

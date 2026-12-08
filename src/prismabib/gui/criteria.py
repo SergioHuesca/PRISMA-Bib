@@ -48,6 +48,15 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
     # A locked Subject areas field keeps the file's value on save (see `subject_areas_note`).
     reason = cm.subject_areas_note(project)
     notes = {"subject_areas": reason} if reason else {}
+    # A one-option group, not a Checkbox, so a screen reader hears the label (#383).
+    forward_label = "Send Unsure records to full-text screening"
+    forward = pn.widgets.CheckBoxGroup(
+        name=forward_label,
+        options=[forward_label],
+        value=[forward_label] if values[cm.UNSURE_TO_FULLTEXT] == "true" else [],
+        disabled=bool(lock),
+        stylesheets=[palette.FIELD_CSS],
+    )
     for key in cm.FIELDS:
         cls = pn.widgets.TextAreaInput if key in cm.LIST_FIELDS else pn.widgets.TextInput
         widgets[key] = cls(
@@ -58,6 +67,8 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
         )
         errors[key] = pn.pane.Markdown(notes.get(key, ""))
         rows += [widgets[key], errors[key]]
+        if key == "manual_abstract.exclude_reason_codes":  # ADR 0049, beside its stage's codes
+            rows.append(forward)
     save = pn.widgets.Button(name="Save Criteria", button_type="primary", disabled=bool(lock))
 
     def submit(_: object) -> None:
@@ -65,7 +76,9 @@ def build_criteria(project: Project, session: service.Session | None = None) -> 
             pane.object = notes.get(key, "")
         status.object = ""
         try:
-            criteria = cm.criteria_from_form({k: str(w.value or "") for k, w in widgets.items()})
+            form = {k: str(w.value or "") for k, w in widgets.items()}
+            form[cm.UNSURE_TO_FULLTEXT] = str(bool(forward.value)).lower()  # [] or [label]
+            criteria = cm.criteria_from_form(form)
             before = set(service.criteria_backups(project))
             with service.session_for(project, session) as active:
                 path = service.save_criteria(active, criteria, loaded=loaded[0])

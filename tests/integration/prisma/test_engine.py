@@ -16,12 +16,14 @@ against a second implementation of the same rules.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from prismabib.errors import ConfigError, LogError
 from prismabib.prisma import engine
+from prismabib.prisma.events import UNDO_NOTE_PREFIX
 from prismabib.prisma.log import DecisionLog
 from prismabib.project import Project
 from prismabib.stage import PrismaStage
@@ -265,6 +267,101 @@ def test_manual_abstract_set__one_decision__only_include_admits_the_record(
     )
 
     assert (JOURNAL_2020.record_id in engine.manual_abstract_set(project)) is expected_member
+
+
+def _forwarding_on(project: Project) -> None:
+    """Turn on ADR 0049's ``manual_abstract.unsure_to_fulltext`` for the worked corpus."""
+    write_criteria(project, replace(CRITERIA, unsure_to_fulltext=True))
+
+
+def _log_ta(log: DecisionLog, reviewer: str, decision: str, **extra: str) -> None:
+    log.append(
+        stage=PrismaStage.TITLE_ABSTRACT,
+        record_id=JOURNAL_2020.record_id,
+        reviewer=reviewer,
+        decision=decision,  # type: ignore[arg-type]
+        **extra,
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("decisions", "expected_member"),
+    [
+        pytest.param([("kp", "unsure", {})], True, id="chosen-unsure"),
+        pytest.param(
+            [("kp", "unsure", {"note": f"{UNDO_NOTE_PREFIX}01X"})], False, id="undo-unsure"
+        ),
+        pytest.param([("kp", "include", {}), ("sh", "unsure", {})], True, id="include+unsure"),
+        pytest.param(
+            [("kp", "exclude", {"reason_code": "OFF_TOPIC"}), ("sh", "unsure", {})],
+            False,
+            id="exclude+unsure",
+        ),
+        pytest.param(
+            [("kp", "include", {}), ("sh", "unsure", {"note": f"{UNDO_NOTE_PREFIX}01X"})],
+            False,
+            id="include+undo",
+        ),
+        pytest.param(
+            [("kp", "unsure", {}), ("kp", "unsure", {"note": f"{UNDO_NOTE_PREFIX}01X"})],
+            False,
+            id="chosen-then-undone",
+        ),
+    ],
+)
+def test_manual_abstract_set__unsure_to_fulltext_on__forwards_only_a_chosen_unsure(
+    project: Project, decisions: list[tuple[str, str, dict[str, str]]], expected_member: bool
+) -> None:
+    """ADR 0049: with the opt-in, a chosen unsure advances; an undo never does."""
+    _forwarding_on(project)
+    log = open_log(project)
+    for reviewer, decision, extra in decisions:
+        _log_ta(log, reviewer, decision, **extra)
+
+    assert (JOURNAL_2020.record_id in engine.manual_abstract_set(project)) is expected_member
+
+
+@pytest.mark.integration
+def test_manual_abstract_set__unsure_to_fulltext_off__chosen_unsure_stays_behind(
+    project: Project,
+) -> None:
+    """Guard: without the opt-in, BUILD_PLAN line 973 holds as before."""
+    _log_ta(open_log(project), "kp", "unsure")
+
+    assert engine.manual_abstract_set(project) == frozenset()
+
+
+@pytest.mark.integration
+def test_corpus__forwarded_unsure_left_unsure_at_full_text__is_never_included(
+    project: Project,
+) -> None:
+    _forwarding_on(project)
+    log = open_log(project)
+    _log_ta(log, "kp", "unsure")
+    log.append(
+        stage=PrismaStage.FULLTEXT,
+        record_id=JOURNAL_2020.record_id,
+        reviewer="kp",
+        decision="unsure",
+    )
+
+    assert engine.manual_abstract_set(project) == {JOURNAL_2020.record_id}
+    assert engine.corpus(project) == frozenset()
+
+
+@pytest.mark.integration
+def test_manual_abstract_set__opt_in_removed_again__the_old_set_returns(
+    project: Project,
+) -> None:
+    """The setting is read per criteria version: a version without it forwards nothing."""
+    _forwarding_on(project)
+    _log_ta(open_log(project), "kp", "unsure")
+    assert engine.manual_abstract_set(project) == {JOURNAL_2020.record_id}
+
+    write_criteria(project, CRITERIA)
+
+    assert engine.manual_abstract_set(project) == frozenset()
 
 
 @pytest.mark.integration

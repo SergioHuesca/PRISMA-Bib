@@ -95,6 +95,29 @@ Four things worth knowing before you write a list:
 `Project.criteria` re-reads the file on every access, so the edit takes effect immediately —
 there is nothing to reload or migrate.
 
+### The `manual_abstract.unsure_to_fulltext` key
+
+The `manual_abstract` block takes one optional boolean, `unsure_to_fulltext`. It defaults to
+`false`, and prismabib does not write it while it is false. Set it to `true` to send a record
+to full-text screening when a Reviewer's latest title/abstract Decision on it is a chosen
+`unsure` ([ADR 0049](../architecture/adr/0049-unsure-to-fulltext-opt-in.md)).
+
+```yaml
+manual_abstract:
+  exclude_reason_codes: [OFF_TOPIC, REVIEW_OR_SURVEY, NOT_PEER_REVIEWED]
+  unsure_to_fulltext: true
+```
+
+- An undo never forwards a record. An undone Decision still counts as unsure, and the
+  record stays at title/abstract.
+- A record with an `exclude` from one Reviewer and an `unsure` from another stays out. An
+  `exclude` wins.
+- The key is refused under `manual_fulltext`, because full text is the last stage. The
+  `ConfigError` says to put it under `manual_abstract`.
+- The app locks the Criteria once a Decision is logged. In a project that has started
+  screening, turn the setting on by editing `criteria.yaml` (see Common cases below).
+
+
 ## Step 3: preview the amendment with `engine.replay()`
 
 ```python
@@ -248,6 +271,8 @@ restriction at title/abstract screening, where it becomes a logged decision with
 `engine.replay(project, criteria_version="1.0.0")`. Nothing is mutated, and you can compare
 its `automated`/`language` sizes against the current ones.
 
+**"Our protocol sends unsure records to full-text screening, and we have already screened."** The app locks the Criteria once a Decision is logged, so make the change by hand. Commit the current `criteria.yaml` (Step 1). Add `unsure_to_fulltext: true` under `manual_abstract`, and bump `version` by a minor step. Commit the change with its reason (Step 5). No Decision is rewritten. A Record whose latest title/abstract Decision is a chosen unsure moves to full-text screening at once, and the next full-text retrieval covers it. A Record that was undone does not move. `replay()` does not report full-text sets, so compare `compute_flow_counts()` before and after the change (Step 7).
+
 ## Troubleshooting
 
 | `ConfigError` says | Cause | Fix |
@@ -260,6 +285,7 @@ its `automated`/`language` sizes against the current ones.
 | "does not satisfy the criteria.yaml schema" | The edited YAML is invalid (e.g. a non-semantic `version`) | Fix the file; the message names the failing field |
 | "contains N key(s) prismabib does not understand" | A misspelled or unsupported key | The message names each one, the block it is in, and the closest valid key. If prismabib cannot express the criterion, apply it at screening as a logged decision |
 | "temporal.year_end … precedes temporal.year_start" | The window is inverted | Check whether the two values are transposed |
+| "manual_fulltext.unsure_to_fulltext is not a criteria.yaml key" | The setting was written under `manual_fulltext` | Move it under `manual_abstract`. Full text is the last stage, so the setting has no meaning there |
 | "restricts subject_areas to … but not one of the N records … carries subject-area data" | `subject_areas` is non-empty on a set of records captured by the Scopus Search API | In a `COMPLETE` project, run `prismabib enrich` first; in a `STANDARD` project, run `prismabib cascade`. Either way the filter works once it has covered every record; or set `subject_areas: []` and screen by hand. See [Limitations](../methodology/limitations.md#subject-areas) |
 
 A `StoreError` instead means Layer 1 has not been built yet for this project — replay reads

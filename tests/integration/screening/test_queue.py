@@ -34,6 +34,7 @@ import pytest
 
 from prismabib.errors import LogError, ValidationError
 from prismabib.prisma import engine
+from prismabib.prisma.events import UNDO_NOTE_PREFIX
 from prismabib.prisma.log import DecisionLog
 from prismabib.screening.queue import ScreeningQueue, screening_queue
 from prismabib.stage import PrismaStage
@@ -282,6 +283,42 @@ def test_undo__last_decision__appends_reversal_and_steps_back(project: Project) 
     assert queue.current == first_record
     assert queue.decided == 0
     assert first_record not in engine.manual_abstract_set(project)
+
+
+@pytest.mark.integration
+def test_undo__unsure_to_fulltext_on__the_undone_record_is_not_forwarded(
+    tmp_path: Path,
+) -> None:
+    """ADR 0049: the unsure an undo writes withdraws a Decision; it never advances one."""
+    forwarding = CorpusSpec(
+        records=[RecordSpec(number=1), RecordSpec(number=2)],
+        criteria=CriteriaSpec(unsure_to_fulltext=True),
+    )
+    project = build_project(tmp_path, forwarding, slug="undo-forward")
+    queue = title_abstract_queue(project)
+    chosen = queue.current
+    queue.decide("unsure")
+    undone = queue.current
+    queue.decide("include")
+    queue.undo()
+
+    assert engine.manual_abstract_set(project) == {chosen}
+    assert undone not in engine.manual_abstract_set(project)
+
+
+@pytest.mark.integration
+def test_decide__note_with_the_undo_prefix__is_refused_and_logs_nothing(
+    project: Project,
+) -> None:
+    """A chosen Decision cannot pass as an undo (ADR 0049)."""
+    queue = title_abstract_queue(project, reviewer="prefix-probe")
+    before = queue.position
+
+    with pytest.raises(ValidationError, match="marks an undo"):
+        queue.decide("unsure", note=f"{UNDO_NOTE_PREFIX}x")
+
+    assert queue.position == before
+    assert not [e for e in DecisionLog(project).load() if e.reviewer == "prefix-probe"]
 
 
 @pytest.mark.integration
