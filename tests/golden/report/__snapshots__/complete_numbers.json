@@ -25,6 +25,7 @@
   "flow.registered": 1,
   "flow.removed_other_reasons": 0,
   "flow.retrieved_fulltext": 0,
+  "flow.unsure_forwarded_title_abstract": 0,
   "flow.unsure_fulltext": 0,
   "flow.unsure_title_abstract": 7,
   "venues.top1.count": 7,

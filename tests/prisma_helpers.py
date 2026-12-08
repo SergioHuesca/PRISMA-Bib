@@ -346,6 +346,7 @@ def reference_golden() -> FlowCounts:
         excluded_title_abstract=ABSTRACT_EXCLUDED,
         unsure_title_abstract=after_automated - ABSTRACT_EXCLUDED - ABSTRACT_INCLUDED,
         retrieved_fulltext=ABSTRACT_INCLUDED,
+        unsure_forwarded_title_abstract=0,
         excluded_fulltext={
             "INACCESSIBLE": FULLTEXT_EXCLUDED_INACCESSIBLE,
             "NOT_PRIMARY_RESEARCH": FULLTEXT_EXCLUDED_NOT_PRIMARY,

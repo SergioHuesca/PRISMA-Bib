@@ -872,7 +872,12 @@ def flow(
     with _reporting_errors():
         project = Project.open(slug, root=root)
         counts = compute_flow_counts(project)
-        _print_flow(counts, slug=slug, mode=project.source_mode)
+        _print_flow(
+            counts,
+            slug=slug,
+            mode=project.source_mode,
+            unsure_to_fulltext=project.criteria.manual_abstract.unsure_to_fulltext,
+        )
         _print_orphans(project)
         _warn_if_inconsistent(counts, mode=project.source_mode)
         _print_screening_warnings(project)
@@ -1277,7 +1282,13 @@ _AUTOMATED_REASON_LABELS: Final[Mapping[str, str]] = {
 }
 
 
-def _print_flow(counts: FlowCounts, *, slug: str, mode: SourceMode = "scopus+openalex") -> None:
+def _print_flow(
+    counts: FlowCounts,
+    *,
+    slug: str,
+    mode: SourceMode = "scopus+openalex",
+    unsure_to_fulltext: bool = False,
+) -> None:
     """Render :class:`FlowCounts` as a readable PRISMA 2020 summary.
 
     Args:
@@ -1285,6 +1296,9 @@ def _print_flow(counts: FlowCounts, *, slug: str, mode: SourceMode = "scopus+ope
         slug: The project slug, for the heading.
         mode: The project's source mode; ``openalex`` names OpenAlex's ``meta.count`` as the
             identified count (ADR 0042), the Scopus modes keep ``total_results``.
+        unsure_to_fulltext: The project's ``manual_abstract.unsure_to_fulltext``
+            (ADR 0049): on, a chosen title/abstract unsure is counted in "sought
+            for full-text retrieval", and the lines say so.
     """
 
     def row(label: str, value: str) -> None:
@@ -1329,9 +1343,15 @@ def _print_flow(counts: FlowCounts, *, slug: str, mode: SourceMode = "scopus+ope
     _echo()
     _echo("Screening -- title/abstract, from logged human decisions")
     row("excluded", minus(counts.excluded_title_abstract))
-    row("unsure or not yet screened", f"{counts.unsure_title_abstract:,}")
-    _echo("      (unsure never resolves to inclusion; it stays in the queue)")
+    if unsure_to_fulltext:
+        row("undone or not yet screened", f"{counts.unsure_title_abstract:,}")
+        _echo("      (unsure goes to full-text screening and stays in the queue)")
+    else:
+        row("unsure or not yet screened", f"{counts.unsure_title_abstract:,}")
+        _echo("      (unsure never resolves to inclusion; it stays in the queue)")
     row("sought for full-text retrieval", f"{counts.retrieved_fulltext:,}")
+    if counts.unsure_forwarded_title_abstract:  # ADR 0049: part of the line above
+        row("    of which unsure at title/abstract", f"{counts.unsure_forwarded_title_abstract:,}")
     _echo()
     _echo("Eligibility -- full text, from logged human decisions")
     row("excluded", minus(sum(counts.excluded_fulltext.values())))

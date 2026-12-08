@@ -100,9 +100,14 @@ class FlowCounts:
         unsure_title_abstract: Records in ``L`` that are neither excluded
             nor advanced -- an aggregated ``"unsure"``, or no decision
             logged yet at all. Never resolves to inclusion (BUILD_PLAN
-            line 973).
+            line 973). With ``manual_abstract.unsure_to_fulltext`` on, a
+            chosen ``"unsure"`` advances instead (ADR 0049), so this holds
+            only undone and not-yet-screened records.
         retrieved_fulltext: ``|M_abs|`` -- records advanced to full-text
             screening.
+        unsure_forwarded_title_abstract: How many of ``retrieved_fulltext``
+            advanced on an aggregated title/abstract ``"unsure"`` (ADR 0049);
+            ``0`` unless ``manual_abstract.unsure_to_fulltext`` is on.
         excluded_fulltext: Records in ``M_abs`` whose aggregated
             ``fulltext`` decision is ``"exclude"``, grouped by
             ``reason_code``.
@@ -124,6 +129,7 @@ class FlowCounts:
     excluded_title_abstract: int
     unsure_title_abstract: int
     retrieved_fulltext: int
+    unsure_forwarded_title_abstract: int
     excluded_fulltext: dict[str, int]
     unsure_fulltext: int
     included: int
@@ -225,6 +231,7 @@ def _assert_flow_counts_consistent(flow: FlowCounts) -> None:
         ("excluded_title_abstract", flow.excluded_title_abstract),
         ("unsure_title_abstract", flow.unsure_title_abstract),
         ("retrieved_fulltext", flow.retrieved_fulltext),
+        ("unsure_forwarded_title_abstract", flow.unsure_forwarded_title_abstract),
         ("unsure_fulltext", flow.unsure_fulltext),
         ("included", flow.included),
         *(
@@ -293,6 +300,16 @@ def _assert_flow_counts_consistent(flow: FlowCounts) -> None:
                 f"{left} != {right} (off by {left - right})"
             )
             # pragma: no mutate end
+
+    if flow.unsure_forwarded_title_abstract > flow.retrieved_fulltext:
+        # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
+        raise ValidationError(
+            "FlowCounts is inconsistent: unsure_forwarded_title_abstract "
+            f"({flow.unsure_forwarded_title_abstract}) exceeds retrieved_fulltext "
+            f"({flow.retrieved_fulltext}); the forwarded unsure records are a part "
+            "of the records sought for full text (ADR 0049)"
+        )
+        # pragma: no mutate end
 
 
 def _identified_count(connection: duckdb.DuckDBPyConnection, mode: SourceMode) -> int:
@@ -592,6 +609,11 @@ def compute_flow_counts_with_orphans(
         if snapshot.abstract_decisions.get(record_id, _PENDING).decision == "exclude"
     )
     retrieved_fulltext = len(snapshot.manual_abstract)
+    unsure_forwarded_title_abstract = sum(
+        1
+        for record_id in snapshot.manual_abstract
+        if snapshot.abstract_decisions[record_id].decision == "unsure"
+    )
     unsure_title_abstract = after_language - excluded_title_abstract - retrieved_fulltext
 
     excluded_fulltext = _excluded_by_reason(snapshot.manual_abstract, snapshot.fulltext_decisions)
@@ -611,6 +633,7 @@ def compute_flow_counts_with_orphans(
         excluded_title_abstract=excluded_title_abstract,
         unsure_title_abstract=unsure_title_abstract,
         retrieved_fulltext=retrieved_fulltext,
+        unsure_forwarded_title_abstract=unsure_forwarded_title_abstract,
         excluded_fulltext=excluded_fulltext,
         unsure_fulltext=unsure_fulltext,
         included=included,

@@ -209,6 +209,7 @@ def flow_diagram_svg(
     title: str,
     orphaned_decisions: int = 0,
     mode: SourceMode = "scopus+openalex",
+    unsure_to_fulltext: bool = False,
 ) -> str:
     """Render ``counts`` as a PRISMA 2020 flow diagram.
 
@@ -222,6 +223,9 @@ def flow_diagram_svg(
             a :class:`FlowCounts` field and not an arithmetic term.
         mode: The project's source mode (ADR 0042). Only ``openalex`` changes the output, by
             naming OpenAlex in the identification box; both Scopus modes keep the Scopus label.
+        unsure_to_fulltext: The project's ``manual_abstract.unsure_to_fulltext``
+            (ADR 0049). On, the title/abstract leftover is labelled "undone or
+            not yet screened", because a chosen unsure was forwarded.
 
     Returns:
         A complete SVG document as text. The same ``counts`` and ``title``
@@ -263,9 +267,17 @@ def flow_diagram_svg(
             "title-abstract",
             [
                 f"Reports sought for retrieval (n = {counts.retrieved_fulltext})",
+                # ADR 0049: drawn only when non-zero, like `registered`, so a project
+                # without the opt-in renders the same bytes as before the field existed.
+                *(
+                    [f"of which unsure at title/abstract: {counts.unsure_forwarded_title_abstract}"]
+                    if counts.unsure_forwarded_title_abstract
+                    else []
+                ),
                 (
                     f"excluded at title/abstract: {counts.excluded_title_abstract}; "
-                    f"unsure: {counts.unsure_title_abstract}"
+                    f"{'undone or not yet screened' if unsure_to_fulltext else 'unsure'}: "
+                    f"{counts.unsure_title_abstract}"
                 ),
             ],
         ),

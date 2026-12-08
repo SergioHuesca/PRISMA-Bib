@@ -27,6 +27,7 @@
   "flow.registered",
   "flow.removed_other_reasons",
   "flow.retrieved_fulltext",
+  "flow.unsure_forwarded_title_abstract",
   "flow.unsure_fulltext",
   "flow.unsure_title_abstract",
   "methods.cascade.abstract.conflicts",

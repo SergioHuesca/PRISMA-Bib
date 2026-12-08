@@ -43,7 +43,11 @@ def _table(project: Project) -> str:
     cells = "".join(
         f"<tr><td>{'&nbsp;&nbsp;&nbsp;&nbsp;' if r.indent else ''}{html.escape(r.label)}</td>"
         f"<td>{'-' if r.subtract and r.value else ''}{r.value:,}</td></tr>"
-        for r in fl.flow_rows(counts, mode=project.source_mode)
+        for r in fl.flow_rows(
+            counts,
+            mode=project.source_mode,
+            unsure_to_fulltext=project.criteria.manual_abstract.unsure_to_fulltext,
+        )
     )
     text = f"<table><tr><th>Step</th><th>Records</th></tr>{cells}</table>"
     pending = fl.pending_registrations(project, counts)

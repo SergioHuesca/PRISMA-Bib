@@ -81,6 +81,7 @@ def _counts(**overrides: object) -> FlowCounts:
         "excluded_title_abstract": 1000,
         "unsure_title_abstract": 32,
         "retrieved_fulltext": 300,
+        "unsure_forwarded_title_abstract": 0,
         "excluded_fulltext": {"NOT_PRIMARY_RESEARCH": 40, "INACCESSIBLE": 10},
         "unsure_fulltext": 7,
         "included": 243,
@@ -290,6 +291,22 @@ def test_print_flow__counts__reports_every_unsure_bucket(
     assert "  unsure or not yet screened                           32" in out
     assert "  unsure or not yet screened                            7" in out
     assert "never resolves to inclusion" in out
+    assert "of which unsure" not in out
+
+
+@pytest.mark.unit
+def test_print_flow__unsure_to_fulltext_on__labels_the_forwarded_unsures(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ADR 0049: the leftover is undone or unscreened, and the forwarded count is shown."""
+    _print_flow(_counts(unsure_forwarded_title_abstract=40), slug="demo", unsure_to_fulltext=True)
+
+    out = capsys.readouterr().out
+    assert "  undone or not yet screened                           32" in out
+    assert "  sought for full-text retrieval                      300" in out
+    assert "      of which unsure at title/abstract                40" in out
+    assert "unsure goes to full-text screening and stays in the queue" in out
+    assert "  unsure or not yet screened                            7" in out  # full text
 
 
 @pytest.mark.unit

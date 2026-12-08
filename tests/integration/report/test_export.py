@@ -99,6 +99,10 @@ def test_export__source_csv__reproduces_the_figure_values(project: Project) -> N
             # Zero registrations draw no "other methods" box (byte-identical to before ADR 0033).
             assert "identification-other-methods" not in svg
             continue
+        if stage == "unsure_forwarded_title_abstract" and not int(value):
+            # Zero forwarded unsures draw no line (byte-identical to before ADR 0049).
+            assert "of which unsure" not in svg
+            continue
         # Anchored to the field's own label, not searched for across the whole
         # document: `value in svg` matches any integer anywhere, including the
         # x/y geometry, which is the inert form this project's diagram test
