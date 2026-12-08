@@ -19,6 +19,7 @@ from prismabib.errors import ValidationError
 from prismabib.project import (
     Criteria,
     DocTypeCriteria,
+    ManualAbstractCriteria,
     ManualScreeningCriteria,
     TemporalCriteria,
 )
@@ -61,7 +62,7 @@ def criteria(*, abstract_codes: tuple[str, ...], fulltext_codes: tuple[str, ...]
         subject_areas=[],
         doc_types=DocTypeCriteria(include=[], conference_whitelist=[]),
         languages=[],
-        manual_abstract=ManualScreeningCriteria(exclude_reason_codes=list(abstract_codes)),
+        manual_abstract=ManualAbstractCriteria(exclude_reason_codes=list(abstract_codes)),
         manual_fulltext=ManualScreeningCriteria(exclude_reason_codes=list(fulltext_codes)),
     )
 

@@ -108,7 +108,7 @@ import structlog
 from prismabib.asjc import area_abbrev
 from prismabib.errors import ConfigError, StoreError
 from prismabib.prisma.criteria import resolve_criteria
-from prismabib.prisma.events import Decision, DecisionEvent
+from prismabib.prisma.events import UNDO_NOTE_PREFIX, Decision, DecisionEvent
 from prismabib.prisma.log import DecisionLog, FoldKey
 from prismabib.project import Criteria, Project
 from prismabib.stage import PrismaStage
@@ -912,7 +912,9 @@ def _aggregate_record_decisions(
     - Otherwise, any reviewer's ``"unsure"`` wins over an unopposed
       ``"include"``: an unresolved disagreement keeps the record in the
       queue rather than silently advancing it (BUILD_PLAN line 973:
-      "unsure never resolves to inclusion").
+      "unsure never resolves to inclusion"). Whether an aggregated
+      ``"unsure"`` still reaches full text is decided afterwards, in
+      :func:`_build_snapshot` (ADR 0049); this rule does not change.
     - Only when every reviewer who has decided said ``"include"`` does the
       record's aggregate decision become ``"include"``.
 
@@ -979,7 +981,9 @@ class _Snapshot:
             the default.
         fulltext_decisions: The same, at ``fulltext``.
         manual_abstract: ``M_abs`` -- the subset of ``layer1.language``
-            whose aggregated ``title_abstract`` decision is ``"include"``.
+            whose aggregated ``title_abstract`` decision is ``"include"``,
+            or a chosen ``"unsure"`` when ``unsure_to_fulltext`` is on
+            (ADR 0049).
         manual_fulltext: ``M_full`` (``= C``) -- the subset of
             ``manual_abstract`` whose aggregated ``fulltext`` decision is
             ``"include"``.
@@ -995,6 +999,29 @@ class _Snapshot:
     fold: Mapping[FoldKey, DecisionEvent]
 
 
+def _chosen_unsure_records(
+    fold: Mapping[FoldKey, DecisionEvent], stage: PrismaStage
+) -> frozenset[str]:
+    """Records where some Reviewer's latest Decision at ``stage`` is a chosen ``unsure``.
+
+    Args:
+        fold: A folded decision log.
+        stage: Which screening stage to read.
+
+    Returns:
+        Every ``record_id`` with at least one folded ``unsure`` at ``stage``
+        whose note does not start with
+        :data:`~prismabib.prisma.events.UNDO_NOTE_PREFIX` (ADR 0049).
+    """
+    return frozenset(
+        record_id
+        for (event_stage, record_id, _reviewer), event in fold.items()
+        if event_stage is stage
+        and event.decision == "unsure"
+        and not event.note.startswith(UNDO_NOTE_PREFIX)
+    )
+
+
 def _build_snapshot(layer1: _Layer1View, fold: Mapping[FoldKey, DecisionEvent]) -> _Snapshot:
     """Derive ``M_abs`` and ``M_full`` from one Layer 1 view and one fold.
 
@@ -1008,10 +1035,18 @@ def _build_snapshot(layer1: _Layer1View, fold: Mapping[FoldKey, DecisionEvent]) 
         The assembled :class:`_Snapshot`.
     """
     abstract_decisions = _aggregate_record_decisions(fold, PrismaStage.TITLE_ABSTRACT)
+    # ADR 0049: with the opt-in, an aggregated "unsure" also advances when some
+    # Reviewer chose it -- an undo's "unsure" withdraws a Decision and never does.
+    forwarded = (
+        _chosen_unsure_records(fold, PrismaStage.TITLE_ABSTRACT)
+        if layer1.criteria.manual_abstract.unsure_to_fulltext
+        else frozenset()
+    )
     manual_abstract = frozenset(
         record_id
         for record_id in layer1.language
-        if abstract_decisions.get(record_id, _PENDING).decision == "include"
+        if (decision := abstract_decisions.get(record_id, _PENDING).decision) == "include"
+        or (decision == "unsure" and record_id in forwarded)
     )
     fulltext_decisions = _aggregate_record_decisions(fold, PrismaStage.FULLTEXT)
     manual_fulltext = frozenset(
@@ -1076,7 +1111,9 @@ def manual_abstract_set(project: Project) -> frozenset[str]:
         ``title_abstract`` decision (see :func:`_aggregate_record_decisions`)
         is ``"include"``. A record with no logged decision, or an
         aggregated ``"unsure"``/``"exclude"``, is not a member -- ``unsure``
-        never resolves to inclusion (BUILD_PLAN line 973).
+        never resolves to inclusion (BUILD_PLAN line 973). Exception: with
+        ``manual_abstract.unsure_to_fulltext`` on, an aggregated ``"unsure"``
+        that some Reviewer chose (not an undo) is a member too (ADR 0049).
 
     Raises:
         ConfigError: If ``project.criteria.yaml`` fails to parse.

@@ -70,7 +70,9 @@ without a schema change.
 the record in the queue: BUILD_PLAN line 973's rule that ``unsure`` never
 folds into inclusion is a statement about the *corpus*, and the queue's
 counterpart is that an unsure record comes back around rather than
-disappearing into a set nobody revisits.
+disappearing into a set nobody revisits. That holds with ADR 0049's
+``manual_abstract.unsure_to_fulltext`` on as well: a forwarded unsure record
+reaches full-text screening *and* stays in the title/abstract queue.
 
 **Undo appends; it never edits.** ``decisions.jsonl`` is append-only
 (BUILD_PLAN §2.2 line 108), so stepping back writes a *superseding* event --
@@ -95,6 +97,7 @@ from typing import TYPE_CHECKING, Final
 
 from prismabib.errors import ValidationError
 from prismabib.prisma import engine
+from prismabib.prisma.events import UNDO_NOTE_PREFIX
 from prismabib.prisma.log import DecisionLog
 from prismabib.stage import PrismaStage
 
@@ -444,7 +447,9 @@ class ScreeningQueue:
 
         Raises:
             ValidationError: If the queue is exhausted, so there is no
-                record under the cursor to decide.
+                record under the cursor to decide; or if ``note`` starts
+                with :data:`~prismabib.prisma.events.UNDO_NOTE_PREFIX`,
+                which marks an undo (ADR 0049), not a chosen Decision.
             LogError: Anything
                 :meth:`~prismabib.prisma.log.DecisionLog.append` raises --
                 notably a missing or undeclared ``reason_code`` on an
@@ -455,6 +460,10 @@ class ScreeningQueue:
             raise ValidationError(
                 f"the {self._stage.value} queue for {self._reviewer!r} is exhausted: "
                 f"all {self.total} eligible records have been offered"
+            )
+        if note.startswith(UNDO_NOTE_PREFIX):
+            raise ValidationError(
+                f"a note may not start with {UNDO_NOTE_PREFIX!r}: that prefix marks an undo"
             )
         event = self._log.append(
             stage=self._stage,
@@ -538,7 +547,7 @@ class ScreeningQueue:
             record_id=record_id,
             reviewer=self._reviewer,
             decision="unsure",
-            note=f"undo: supersedes {superseded.event_id}",
+            note=f"{UNDO_NOTE_PREFIX}{superseded.event_id}",
         )
         self._latest[record_id] = reversal
         return reversal

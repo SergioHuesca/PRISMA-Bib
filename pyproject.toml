@@ -29,7 +29,7 @@ classifiers = [
 # Stage 1 pydantic-settings; Stage 11 typer). Nothing else belongs here: code-reviewer
 # rejects scope widening, and an unnamed dependency is scope widening.
 dependencies = [
-    "pydantic>=2.0",           # §2.4 validation
+    "pydantic>=2.11",          # §2.4 validation; 2.11 adds Field(exclude_if=)
     "pydantic-settings>=2.0",  # Stage 1 config.py
     "httpx>=0.24.0",           # §2.4 HTTP
     "tenacity>=8.2.0",         # §2.4 retry

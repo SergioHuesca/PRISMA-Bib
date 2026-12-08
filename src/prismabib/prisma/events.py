@@ -89,6 +89,12 @@ CURRENT_SCHEMA_VERSION: Final[int] = 1
 #: manage, and Pydantic validates it exactly as strictly either way.
 Decision = Literal["include", "exclude", "unsure"]
 
+#: How an undo is told apart from a chosen ``unsure``: the screening queue's
+#: undo appends an ``unsure`` whose note starts with this prefix (ADR 0046).
+#: Such an event withdraws a Decision; it never forwards a Record to full
+#: text (ADR 0049), and a chosen ``unsure`` may not carry this prefix.
+UNDO_NOTE_PREFIX: Final[str] = "undo: supersedes "
+
 #: The only ``PrismaStage`` members a decision event may be logged against.
 #: ``RAW``/``AUTOMATED``/``LANGUAGE``/``INCLUDED`` are computed sets
 #: (BUILD_PLAN line 950: "Why A and L are computed, not logged") and never

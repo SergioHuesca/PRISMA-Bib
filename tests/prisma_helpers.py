@@ -146,6 +146,8 @@ class CriteriaSpec:
     languages: tuple[str, ...] = ()
     abstract_reason_codes: tuple[str, ...] = ("OFF_TOPIC", "REVIEW_OR_SURVEY")
     fulltext_reason_codes: tuple[str, ...] = ("INACCESSIBLE", "NOT_PRIMARY_RESEARCH")
+    #: ADR 0049's opt-in; written only when on, like a hand-written file.
+    unsure_to_fulltext: bool = False
 
     def to_yaml(self) -> str:
         """Render this spec as ``criteria.yaml`` text.
@@ -160,6 +162,11 @@ class CriteriaSpec:
         encoding of the pipe it is read back through could never matter.
         Every spec whose values are ASCII renders byte-identically either way.
         """
+        manual_abstract: dict[str, object] = {
+            "exclude_reason_codes": list(self.abstract_reason_codes)
+        }
+        if self.unsure_to_fulltext:
+            manual_abstract["unsure_to_fulltext"] = True
         document = {
             "version": self.version,
             "temporal": {"year_start": self.year_start, "year_end": self.year_end},
@@ -169,7 +176,7 @@ class CriteriaSpec:
                 "conference_whitelist": list(self.conference_whitelist),
             },
             "languages": list(self.languages),
-            "manual_abstract": {"exclude_reason_codes": list(self.abstract_reason_codes)},
+            "manual_abstract": manual_abstract,
             "manual_fulltext": {"exclude_reason_codes": list(self.fulltext_reason_codes)},
         }
         return str(yaml.safe_dump(document, sort_keys=True, allow_unicode=True))
