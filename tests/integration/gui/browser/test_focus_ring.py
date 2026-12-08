@@ -40,7 +40,7 @@ pytestmark = [
 ]
 
 QUERY = h.Screen("Query", fields=7)
-CRITERIA = h.Screen("Criteria", "Criteria", "Criteria", fields=9)
+CRITERIA = h.Screen("Criteria", "Criteria", "Criteria", fields=10)
 SOURCE_MODE = h.Screen("Source mode", "Source mode and keys", "Source mode and keys", fields=1)
 SCREENING = h.Screen("Screening", "Screening", "Screening")
 FLOW = h.Screen("Flow counts", "Flow counts", "Flow counts", fields=5)
@@ -101,6 +101,7 @@ CLICKS: dict[str, list[tuple[str, Callable[[Page], Locator], int]]] = {
     "Criteria": [
         ("text inputs", lambda p: p.locator("input.bk-input[type=text]:visible"), 3),
         ("text areas", lambda p: p.locator("textarea.bk-input:visible"), 6),
+        ("checkbox", lambda p: p.locator("input[type=checkbox]:visible"), 1),
     ],
     "Source mode": [("password field", lambda p: p.locator("input[type=password]:visible"), 1)],
     "Flow counts": [
@@ -150,7 +151,7 @@ def test_ring__controls_that_work__cover_every_side_after_a_click(
 
 EXPECTED_KINDS = {
     "Query": {"chip": 3, "number": 2, "text": 2},
-    "Criteria": {"text": 3, "textarea": 6},
+    "Criteria": {"text": 3, "textarea": 6, "checkbox": 1},
     "Source mode": {"password": 1},
     "Screening": {},
     "Flow counts": {"text": 1, "textarea": 1, "select": 3},

@@ -219,6 +219,19 @@ function describe(e){if(!e)return null;
   (typeof e.className==='string'&&e.className?'.'+e.className.trim().split(/\\s+/).join('.'):'')}
 """
 
+# A browser reveals a focused text area's caret, not its whole box, so a box that ends past the
+# viewport edge would measure the edge, not the ring: scroll the box and its margin into view.
+REVEAL = (
+    "() => {"
+    + _DEEP_ACTIVE
+    + f"""
+ const a=deepActive(); if(!a||a===document.body) return;
+ const r=a.getBoundingClientRect(), m={_MARGIN};
+ if(r.bottom+m>innerHeight) scrollBy(0,r.bottom+m-innerHeight);
+ else if(r.top-m<0) scrollBy(0,r.top-m);
+}}"""
+)
+
 FOCUS_INFO = (
     "() => {"
     + _DEEP_ACTIVE
@@ -345,6 +358,7 @@ def measure_focused(page: Page, counter: Page, *, view: str = "100") -> dict[str
     A focused control that paints no outline has no ring: zero on every side.
     """
     page.wait_for_function(SETTLED, timeout=_STATE_WAIT)
+    page.evaluate(REVEAL)
     info: dict[str, Any] | None = page.evaluate(FOCUS_INFO)
     if info is None or info["body"]:
         raise HarnessError("nothing is focused")
