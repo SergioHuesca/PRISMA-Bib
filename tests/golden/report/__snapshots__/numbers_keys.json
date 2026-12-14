@@ -25,6 +25,8 @@
   "flow.identified",
   "flow.included",
   "flow.registered",
+  "flow.registered_citation_backward",
+  "flow.registered_citation_forward",
   "flow.removed_other_reasons",
   "flow.retrieved_fulltext",
   "flow.unsure_forwarded_title_abstract",

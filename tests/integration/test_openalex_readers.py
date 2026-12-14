@@ -493,7 +493,7 @@ def test_conflict_resolution__openalex_record__is_orphaned_and_changes_nothing(
 def _derived(doi: str | None, title: str, year: int) -> Any:
     from types import SimpleNamespace
 
-    return SimpleNamespace(doi=doi, title=title, year=year)
+    return SimpleNamespace(doi=doi, title=title, year=year, openalex_id=None, arxiv_id=None)
 
 
 def test_registration__openalex_record_with_same_doi__refused(tmp_path: Path) -> None:

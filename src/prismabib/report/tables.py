@@ -339,9 +339,21 @@ def _export_cell(name: str, value: Any) -> Any:
     return value
 
 
+#: ADR 0050: how a citation-search registration was found. Exported only when the project has
+#: one, so a project without citation searching exports the same bytes as before.
+_CITATION_COLUMNS: tuple[str, ...] = ("route", "direction", "seed_record_id", "round", "source")
+
+
 def records_provenance_table(connection: duckdb.DuckDBPyConnection) -> Table:
-    """The records export: identifying columns plus the 16 provenance columns (ADR 0041 D3)."""
-    columns = ("record_id", "origin", "doi", "title", "year", *_PROVENANCE_COLUMNS)
+    """The records export: identifying columns plus the 16 provenance columns (ADR 0041 D3).
+
+    With any citation-search registration (ADR 0050) the five citation columns follow.
+    """
+    row = connection.execute(
+        "SELECT count(*) FROM registered_records WHERE route = 'citation_search'"
+    ).fetchone()
+    citation = _CITATION_COLUMNS if row is not None and row[0] else ()
+    columns = ("record_id", "origin", "doi", "title", "year", *_PROVENANCE_COLUMNS, *citation)
     rows = connection.execute(
         f"SELECT {', '.join(columns)} FROM records_all ORDER BY record_id"
     ).fetchall()

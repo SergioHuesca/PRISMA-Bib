@@ -76,6 +76,10 @@ class FlowCounts:
             rows of ``registered_records``, read in the same snapshot as
             ``S_raw``. They are members of ``S_raw`` and enter equation 1 as a
             separate term; they are never added into ``identified``.
+        registered_citation_backward: How many of ``registered`` are citation-search
+            registrations found by backward citation searching (ADR 0050).
+        registered_citation_forward: The same for forward citation searching. The two sum
+            to at most ``registered``; the rest are manual registrations.
         excluded_automated: ``|S_raw| - |S_raw ∩ A|`` -- records removed by
             the automated year/subject/doc-type filter.
         excluded_automated_by_reason: The same removals, broken down by which
@@ -121,6 +125,8 @@ class FlowCounts:
     duplicates_across_searches: int
     removed_other_reasons: int
     registered: int
+    registered_citation_backward: int
+    registered_citation_forward: int
     excluded_automated: int
     excluded_automated_by_reason: Mapping[str, int]
     after_automated: int
@@ -224,6 +230,8 @@ def _assert_flow_counts_consistent(flow: FlowCounts) -> None:
         ("duplicates_across_searches", flow.duplicates_across_searches),
         ("removed_other_reasons", flow.removed_other_reasons),
         ("registered", flow.registered),
+        ("registered_citation_backward", flow.registered_citation_backward),
+        ("registered_citation_forward", flow.registered_citation_forward),
         ("excluded_automated", flow.excluded_automated),
         ("after_automated", flow.after_automated),
         ("excluded_language", flow.excluded_language),
@@ -301,6 +309,17 @@ def _assert_flow_counts_consistent(flow: FlowCounts) -> None:
             )
             # pragma: no mutate end
 
+    citation = flow.registered_citation_backward + flow.registered_citation_forward
+    if citation > flow.registered:
+        # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
+        raise ValidationError(
+            "FlowCounts is inconsistent: registered_citation_backward + "
+            f"registered_citation_forward ({citation}) exceeds registered "
+            f"({flow.registered}); citation-search registrations are a part of the "
+            "registrations (ADR 0050)"
+        )
+        # pragma: no mutate end
+
     if flow.unsure_forwarded_title_abstract > flow.retrieved_fulltext:
         # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
         raise ValidationError(
@@ -376,8 +395,8 @@ def _identified_count(connection: duckdb.DuckDBPyConnection, mode: SourceMode) -
     return int(row[0]) if row is not None else 0
 
 
-def _registered_count(connection: duckdb.DuckDBPyConnection) -> int:
-    """The number of active reviewer registrations (ADR 0029 §3, ADR 0033).
+def _registered_count(connection: duckdb.DuckDBPyConnection) -> tuple[int, int, int]:
+    """The number of active reviewer registrations (ADR 0029 §3, ADR 0033), split by route.
 
     ``registered_records`` holds only active registrations (the loader fold
     drops reversed and superseded ones), so its row count is the number.
@@ -386,10 +405,18 @@ def _registered_count(connection: duckdb.DuckDBPyConnection) -> int:
         connection: An open Layer 1 connection; not closed here.
 
     Returns:
-        The row count; ``0`` for a project with no registrations.
+        ``(all, citation backward, citation forward)`` (ADR 0050); ``(0, 0, 0)`` for a project
+        with no registrations.
     """
-    row = connection.execute("SELECT count(*) FROM registered_records").fetchone()
-    return int(row[0]) if row is not None else 0
+    rows = connection.execute(
+        "SELECT route, direction, count(*) FROM registered_records GROUP BY 1, 2"
+    ).fetchall()
+    by_key = {(route, direction): int(n) for route, direction, n in rows}
+    return (
+        sum(by_key.values()),
+        by_key.get(("citation_search", "backward"), 0),
+        by_key.get(("citation_search", "forward"), 0),
+    )
 
 
 def _unloadable_count(connection: duckdb.DuckDBPyConnection) -> int:
@@ -587,7 +614,7 @@ def compute_flow_counts_with_orphans(
     connection = connect(project, read_only=True)
     try:
         identified = _identified_count(connection, project.source_mode)
-        registered = _registered_count(connection)
+        registered, registered_backward, registered_forward = _registered_count(connection)
         removed_other_reasons = _unloadable_count(connection)
         duplicates_across_searches = _cross_run_duplicate_count(connection)
         snapshot = _capture_snapshot(project, connection=connection)
@@ -625,6 +652,8 @@ def compute_flow_counts_with_orphans(
         duplicates_across_searches=duplicates_across_searches,
         removed_other_reasons=removed_other_reasons,
         registered=registered,
+        registered_citation_backward=registered_backward,
+        registered_citation_forward=registered_forward,
         excluded_automated=excluded_automated,
         excluded_automated_by_reason=dict(snapshot.layer1.excluded_by_reason),
         after_automated=after_automated,

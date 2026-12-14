@@ -212,6 +212,12 @@ _EXPECTED_COLUMNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
         ("authors_json", "VARCHAR", False),  # ADR 0041 Decision 3
         ("affiliations_json", "VARCHAR", False),
         ("keywords_json", "VARCHAR", False),
+        ("route", "VARCHAR", False),  # ADR 0050
+        ("direction", "VARCHAR", False),
+        ("seed_record_id", "VARCHAR", False),
+        ("round", "INTEGER", False),
+        ("source", "VARCHAR", False),
+        ("semantic_scholar_id", "VARCHAR", False),
     ),
     # Not from the BUILD_PLAN schema: added by ADR 0042 Decision 5.
     "openalex_records": (
@@ -304,6 +310,11 @@ _EXPECTED_RECORDS_ALL: tuple[tuple[str, str, bool], ...] = (
     ("keywords_level", "INTEGER", False),
     ("keywords_outcome", "VARCHAR", False),
     ("keywords_payload_ref", "VARCHAR", False),
+    ("route", "VARCHAR", False),  # ADR 0050: NULL except on registered rows
+    ("direction", "VARCHAR", False),
+    ("seed_record_id", "VARCHAR", False),
+    ("round", "INTEGER", False),
+    ("source", "VARCHAR", False),
 )
 
 
@@ -746,6 +757,12 @@ def test_schema__sql_file__matches_live_duckdb_introspection(tmp_path: Path) -> 
         "authors_json",  # ADR 0041 Decision 3: nullable JSON columns
         "affiliations_json",
         "keywords_json",
+        "doi",  # ADR 0050: a DOI-less citation-search registration
+        "openalex_id",  # ADR 0050: a Semantic Scholar registration
+        "direction",
+        "seed_record_id",
+        "round",
+        "semantic_scholar_id",
     }
 
 

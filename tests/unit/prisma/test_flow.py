@@ -40,6 +40,8 @@ CONSISTENT = FlowCounts(
     duplicates_across_searches=0,
     removed_other_reasons=0,
     registered=0,
+    registered_citation_backward=0,
+    registered_citation_forward=0,
     excluded_automated=10,
     # Pairwise distinct and summing to `excluded_automated`, so a test that
     # perturbs one reason cannot be satisfied by another's value.
@@ -225,6 +227,8 @@ def test_flow_counts__one_registration__identity_closes_with_registered_term() -
         duplicates_across_searches=0,
         removed_other_reasons=0,
         registered=1,
+        registered_citation_backward=0,
+        registered_citation_forward=0,
         excluded_automated=0,
         excluded_automated_by_reason=_NO_AUTOMATED_EXCLUSIONS,
         after_automated=1295,
@@ -270,6 +274,8 @@ def test_flow_counts__empty_excluded_fulltext_breakdown__still_closes() -> None:
         duplicates_across_searches=0,
         removed_other_reasons=0,
         registered=0,
+        registered_citation_backward=0,
+        registered_citation_forward=0,
         excluded_automated=0,
         excluded_automated_by_reason=_NO_AUTOMATED_EXCLUSIONS,
         after_automated=3,
@@ -436,6 +442,8 @@ def test_flow_counts__every_count_zero__is_not_treated_as_negative() -> None:
         duplicates_across_searches=0,
         removed_other_reasons=0,
         registered=0,
+        registered_citation_backward=0,
+        registered_citation_forward=0,
         excluded_automated=0,
         excluded_automated_by_reason=_NO_AUTOMATED_EXCLUSIONS,
         after_automated=0,
@@ -451,3 +459,34 @@ def test_flow_counts__every_count_zero__is_not_treated_as_negative() -> None:
     )
 
     assert empty.assert_consistent() is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("backward", "forward", "registered", "raises"),
+    [(0, 0, 0, False), (1, 2, 3, False), (2, 2, 3, True)],
+)
+def test_flow_counts__citation_counts__may_not_exceed_registered(
+    backward: int, forward: int, registered: int, raises: bool
+) -> None:
+    """ADR 0050: citation-search registrations are a part of ``registered``."""
+    counts = dataclasses.replace(
+        CONSISTENT,
+        identified=CONSISTENT.identified - registered,
+        registered=registered,
+        registered_citation_backward=backward,
+        registered_citation_forward=forward,
+    )
+
+    if not raises:
+        assert counts.assert_consistent() is None
+        return
+    with pytest.raises(ValidationError, match=r"\(4\) exceeds registered \(3\)"):
+        counts.assert_consistent()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("field", ["registered_citation_backward", "registered_citation_forward"])
+def test_flow_counts__negative_citation_count__is_refused(field: str) -> None:
+    with pytest.raises(ValidationError, match=f"{field} is negative"):
+        dataclasses.replace(CONSISTENT, **{field: -1}).assert_consistent()

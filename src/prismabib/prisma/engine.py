@@ -142,6 +142,14 @@ class _RecordAttributes:
     #: subject-area exclusion count would be computed over an unknown
     #: fraction of it.
     subject_area_observed: bool
+    #: ``citation_search`` for a citation-search registration (ADR 0050), which only the year
+    #: and language tests apply to; ``None`` for every other record.
+    route: str | None = None
+
+
+#: The registration route whose records skip the subject-area, document-type and
+#: conference-whitelist tests (ADR 0050 Decision 6).
+CITATION_ROUTE: Final = "citation_search"
 
 
 @contextmanager
@@ -209,7 +217,7 @@ def _fetch_record_attributes(
     """
     rows = connection.execute(
         "SELECT r.record_id, r.year, r.doc_type, r.language, "
-        "COALESCE(r.venue_type, ''), COALESCE(r.venue_name, ''), r.origin "
+        "COALESCE(r.venue_type, ''), COALESCE(r.venue_name, ''), r.origin, r.route "
         "FROM records_all r"
     ).fetchall()
     area_rows = connection.execute("SELECT record_id, area_code FROM subject_areas").fetchall()
@@ -223,7 +231,7 @@ def _fetch_record_attributes(
     # ADR 0032 Decision 5: the writer refuses a registration whose venue_name is blank
     # and stores it stripped. The engine does not strip, so a blank one that got here
     # anyway would silently fail every whitelist token; fail loudly instead.
-    for record_id, *_, venue_name, origin in rows:
+    for record_id, *_, venue_name, origin, _route in rows:
         if origin == "registered" and not venue_name.strip():
             raise StoreError(
                 f"Registered record {record_id!r} has a blank venue_name "
@@ -246,8 +254,9 @@ def _fetch_record_attributes(
             # evidence needed only for a record with none, where "Scopus assigns
             # this paper none" and "we never asked" are otherwise identical.
             subject_area_observed=record_id in observed or bool(areas_by_record.get(record_id)),
+            route=route if route == CITATION_ROUTE else None,
         )
-        for record_id, year, doc_type, language, venue_type, venue_name, _origin in rows
+        for record_id, year, doc_type, language, venue_type, venue_name, _origin, route in rows
     }
 
 
@@ -529,13 +538,14 @@ def _compute_a_and_l(
     # diagram reports -- so `excluded_by_reason` sums exactly to
     # `excluded_automated` rather than double-counting (ADR 0016).
     excluded_by_reason: dict[str, int] = dict.fromkeys(AUTOMATED_EXCLUSION_PRECEDENCE, 0)
-    for record_id, attrs in attributes.items():
-        for reason, passes in _AUTOMATED_PREDICATES:
-            if not passes(attrs, criteria):
-                excluded_by_reason[reason] += 1
-                break
-        else:
+    for record_id, reason in _first_failures(attributes, criteria):
+        if reason is None:
             passing.add(record_id)
+        elif attributes[record_id].route != CITATION_ROUTE:
+            excluded_by_reason[reason] += 1
+        # A citation-search record that fails the year test is left out of A and is never
+        # counted (ADR 0050 Decision 6): `register-batch` refuses it before registration, so it
+        # can only come from a changed criteria file, and equation 1 then fails loudly.
     automated = frozenset(passing)
     language = frozenset(
         record_id
@@ -543,6 +553,45 @@ def _compute_a_and_l(
         if _passes_language(attributes[record_id], criteria.languages)
     )
     return automated, language, excluded_by_reason
+
+
+def _first_failures(
+    attributes: Mapping[str, _RecordAttributes], criteria: Criteria
+) -> Iterator[tuple[str, str | None]]:
+    """Each record with the first automated test it fails, or ``None`` when it passes them all.
+
+    A citation-search record (ADR 0050) takes the ``year`` test only: subject area, document
+    type and the conference whitelist narrowed the database search and are not eligibility
+    criteria, so they are not applied to a paper found by citation searching.
+    """
+    for record_id, attrs in attributes.items():
+        predicates = (
+            _AUTOMATED_PREDICATES[:1] if attrs.route == CITATION_ROUTE else _AUTOMATED_PREDICATES
+        )
+        yield (
+            record_id,
+            next((reason for reason, passes in predicates if not passes(attrs, criteria)), None),
+        )
+
+
+def automated_exclusion_reasons(project: Project) -> dict[str, str]:
+    """Every record the automated set removes, with the reason it is filed under (ADR 0016).
+
+    Read under the project's current criteria and Layer 1 as last built. A citation-search
+    record is never in the result (ADR 0050 Decision 6).
+
+    Raises:
+        ConfigError: If ``criteria.yaml`` fails to parse.
+        StoreError: If no Layer 1 store exists yet for ``project``.
+    """
+    criteria = project.criteria
+    with _layer1_connection(project, None) as connection:
+        attributes = _fetch_record_attributes(connection)
+    return {
+        record_id: reason
+        for record_id, reason in _first_failures(attributes, criteria)
+        if reason is not None and attributes[record_id].route != CITATION_ROUTE
+    }
 
 
 def _capture_layer1(
@@ -595,6 +644,18 @@ def _has_rows(connection: duckdb.DuckDBPyConnection, source: str) -> bool:
     """Whether ``source`` (a table, or a table with a WHERE clause) holds at least one row."""
     row = connection.execute(f"SELECT count(*) FROM {source}").fetchone()
     return row is not None and bool(row[0])
+
+
+def _unenriched(attributes: Mapping[str, _RecordAttributes]) -> list[str]:
+    """Records never looked up for subject areas, sorted.
+
+    A citation-search record takes no subject test (ADR 0050), so its coverage is moot.
+    """
+    return sorted(
+        record_id
+        for record_id, record in attributes.items()
+        if not record.subject_area_observed and record.route != CITATION_ROUTE
+    )
 
 
 def _refuse_unenforceable_subject_filter(
@@ -656,9 +717,7 @@ def _refuse_unenforceable_subject_filter(
     recognisable = any(
         area_abbrev(code)[1] for record in attributes.values() for code in record.subject_areas
     )
-    unenriched = sorted(
-        record_id for record_id, record in attributes.items() if not record.subject_area_observed
-    )
+    unenriched = _unenriched(attributes)
     # Only once enrichment has actually been run. A corpus whose subject areas
     # came sparsely from search entries is the case `_passes_subject_areas`'s
     # "no data, so passes" branch is deliberately designed to tolerate (see this

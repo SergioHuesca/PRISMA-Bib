@@ -65,6 +65,8 @@ DISTINCT_COUNTS = FlowCounts(
     duplicates_across_searches=5,
     removed_other_reasons=8,
     registered=14,
+    registered_citation_backward=0,
+    registered_citation_forward=0,
     excluded_automated=21,
     # Pairwise distinct, and distinct from every other value in this fixture,
     # for the same reason the integer counts are: a renderer that showed the
@@ -97,6 +99,14 @@ FIELD_TO_LABEL = {
     ),
     "removed_other_reasons": ("removed-before-screening", r"other reasons: {value}(?!\d)"),
     "registered": ("identification-other-methods", r"other methods \(n = {value}\)"),
+    "registered_citation_backward": (
+        "identification-other-methods",
+        r"citation searching, backward \(n = {value}\)",
+    ),
+    "registered_citation_forward": (
+        "identification-other-methods",
+        r"citation searching, forward \(n = {value}\)",
+    ),
     "excluded_automated": ("after-automated", r"by automated filters: {value}(?!\d)"),
     "after_automated": ("after-automated", r"after automated filters \(n = {value}\)"),
     "excluded_language": ("after-language", r"excluded by language: {value}(?!\d)"),
@@ -143,19 +153,24 @@ def test_flow_diagram__generated_numbers__equal_flowcounts() -> None:
     integration path -- that these counts come from a real store and log -- is
     covered by ``test_flow_diagram__real_project__renders_its_own_counts``.
     """
-    DISTINCT_COUNTS.assert_consistent()
+    # ADR 0050's two lines are drawn only with citation-search registrations; 10 is distinct
+    # from every other count, and 0 forward still draws its line beside a non-zero backward.
+    counts = dataclasses.replace(
+        DISTINCT_COUNTS, registered_citation_backward=10, registered_citation_forward=0
+    )
+    counts.assert_consistent()
 
-    svg = flow_diagram_svg(DISTINCT_COUNTS, title="A Review")
+    svg = flow_diagram_svg(counts, title="A Review")
 
     integer_fields = {
         field.name
-        for field in dataclasses.fields(DISTINCT_COUNTS)
-        if isinstance(getattr(DISTINCT_COUNTS, field.name), int)
+        for field in dataclasses.fields(counts)
+        if isinstance(getattr(counts, field.name), int)
     }
     assert integer_fields == set(FIELD_TO_LABEL), "a FlowCounts field has no label on the diagram"
 
     for field_name, (box_id, template) in FIELD_TO_LABEL.items():
-        value = getattr(DISTINCT_COUNTS, field_name)
+        value = getattr(counts, field_name)
         text = box_text(svg, box_id)
         assert re.search(template.format(value=value), text), (
             f"{field_name}={value} is not shown under its label in the {box_id!r} box; "
@@ -342,3 +357,15 @@ def test_flow_diagram__scopus_modes__label_bytes_unchanged(mode: str) -> None:
 
     assert flow_diagram_svg(DISTINCT_COUNTS, title="T", mode=mode) == default  # type: ignore[arg-type]
     assert f"Records identified from Scopus (n = {DISTINCT_COUNTS.identified})" in default
+
+
+@pytest.mark.integration
+def test_flow_diagram__manual_registrations_only__other_methods_box_is_unchanged() -> None:
+    """ADR 0050 guard: no citation-search registration, the same two lines as before."""
+    svg = flow_diagram_svg(DISTINCT_COUNTS, title="T")
+
+    assert box_text(svg, "identification-other-methods") == (
+        "Records identified from other methods (n = 14) "
+        "reviewer registrations from a manual Google Scholar search"
+    )
+    assert "citation searching" not in svg

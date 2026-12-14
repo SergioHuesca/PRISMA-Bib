@@ -196,15 +196,31 @@ CREATE TABLE fulltext_sections (
 -- it, empty until the registration fold fills it. A registration has no run and no
 -- `venues` row, so its venue type and name live here. `language` is always NULL in
 -- this version (ADR 0032 Decision 2).
+--
+-- ADR 0050 (citation-search registrations): `doi` is NULL for a DOI-less citation-search
+-- registration; `openalex_id` is NULL and `semantic_scholar_id` set for one registered from
+-- a sealed Semantic Scholar response (`source = 'semantic_scholar'`). `route` is
+-- `manual_search` or `citation_search`; `direction`, `seed_record_id` and `round` are set on
+-- `citation_search` only.
 CREATE TABLE registered_records (
-  record_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, doi TEXT NOT NULL,
+  record_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, doi TEXT,
   title TEXT NOT NULL, abstract TEXT, year INTEGER NOT NULL,
   doc_type TEXT NOT NULL, language TEXT, venue_type TEXT NOT NULL,
-  venue_name TEXT NOT NULL, openalex_id TEXT NOT NULL, payload_file TEXT NOT NULL,
+  venue_name TEXT NOT NULL, openalex_id TEXT, payload_file TEXT NOT NULL,
   payload_line INTEGER NOT NULL, match_rule TEXT NOT NULL, reviewer TEXT NOT NULL,
   registered_ts TIMESTAMP NOT NULL,
   -- ADR 0041 Decision 3: JSON arrays of text, or NULL when the body lacks the field.
-  authors_json TEXT, affiliations_json TEXT, keywords_json TEXT
+  authors_json TEXT, affiliations_json TEXT, keywords_json TEXT,
+  route TEXT NOT NULL DEFAULT 'manual_search', direction TEXT, seed_record_id TEXT,
+  round INTEGER, source TEXT NOT NULL DEFAULT 'openalex', semantic_scholar_id TEXT,
+  CHECK (route IN ('manual_search', 'citation_search')),
+  CHECK (source IN ('openalex', 'semantic_scholar')),
+  CHECK ((route = 'citation_search' AND direction IN ('backward', 'forward')
+          AND seed_record_id IS NOT NULL AND round BETWEEN 1 AND 3)
+      OR (route = 'manual_search' AND direction IS NULL AND seed_record_id IS NULL
+          AND round IS NULL AND source = 'openalex' AND doi IS NOT NULL)),
+  CHECK ((source = 'openalex' AND openalex_id IS NOT NULL AND semantic_scholar_id IS NULL)
+      OR (source = 'semantic_scholar' AND openalex_id IS NULL AND semantic_scholar_id IS NOT NULL))
 );
 
 -- Added by ADR 0041 Decision 2, not part of the frozen BUILD_PLAN schema. One row per
@@ -284,6 +300,8 @@ CREATE TABLE openalex_search_runs (
 -- with `run_id` set to `query_run_id`).
 -- Deliberately no COALESCE on the Scopus half, so a record with no venue keeps NULL
 -- `venue_type`/`venue_name` exactly as screening/ui.py read them from the LEFT JOIN.
+-- The last five columns (ADR 0050) are set for registered rows only: `route`, `direction`,
+-- `seed_record_id`, `round` and `source`; NULL for Scopus and OpenAlex search rows.
 -- A view is not checksummed.
 CREATE VIEW records_all AS
   SELECT r.record_id, 'scopus' AS origin, r.run_id, r.doi, r.title, r.abstract, r.year,
@@ -294,21 +312,27 @@ CREATE VIEW records_all AS
          r.authors_source, r.authors_level, r.authors_outcome, r.authors_payload_ref,
          r.affiliations_source, r.affiliations_level, r.affiliations_outcome,
          r.affiliations_payload_ref,
-         r.keywords_source, r.keywords_level, r.keywords_outcome, r.keywords_payload_ref
+         r.keywords_source, r.keywords_level, r.keywords_outcome, r.keywords_payload_ref,
+         CAST(NULL AS TEXT) AS route, CAST(NULL AS TEXT) AS direction,
+         CAST(NULL AS TEXT) AS seed_record_id, CAST(NULL AS INTEGER) AS round,
+         CAST(NULL AS TEXT) AS source
     FROM records r LEFT JOIN venues v ON v.venue_id = r.venue_id
   UNION ALL
-  -- A registered record's provenance is OpenAlex, level 4, from its own body (ADR 0041 Decision 3).
+  -- A registered record's provenance is OpenAlex (or, ADR 0050, Semantic Scholar), level 4,
+  -- from its own body (ADR 0041 Decision 3).
   SELECT record_id, 'registered', NULL, doi, title, abstract, year,
          NULL, doc_type, language, NULL, NULL,
          payload_file, payload_line, venue_type, venue_name,
-         CASE WHEN abstract IS NOT NULL THEN 'openalex' ELSE 'unavailable' END,
+         CASE WHEN abstract IS NOT NULL THEN source ELSE 'unavailable' END,
          CASE WHEN abstract IS NOT NULL THEN 4 ELSE 0 END,
          CASE WHEN abstract IS NOT NULL THEN 'value' ELSE 'unavailable' END,
-         CASE WHEN abstract IS NOT NULL THEN payload_file || '#' || openalex_id END,
-         CASE WHEN authors_json IS NOT NULL THEN 'openalex' ELSE 'unavailable' END,
+         CASE WHEN abstract IS NOT NULL
+              THEN payload_file || '#' || COALESCE(openalex_id, semantic_scholar_id) END,
+         CASE WHEN authors_json IS NOT NULL THEN source ELSE 'unavailable' END,
          CASE WHEN authors_json IS NOT NULL THEN 4 ELSE 0 END,
          CASE WHEN authors_json IS NOT NULL THEN 'value' ELSE 'unavailable' END,
-         CASE WHEN authors_json IS NOT NULL THEN payload_file || '#' || openalex_id END,
+         CASE WHEN authors_json IS NOT NULL
+              THEN payload_file || '#' || COALESCE(openalex_id, semantic_scholar_id) END,
          CASE WHEN affiliations_json IS NOT NULL THEN 'openalex' ELSE 'unavailable' END,
          CASE WHEN affiliations_json IS NOT NULL THEN 4 ELSE 0 END,
          CASE WHEN affiliations_json IS NOT NULL THEN 'value' ELSE 'unavailable' END,
@@ -316,7 +340,8 @@ CREATE VIEW records_all AS
          CASE WHEN keywords_json IS NOT NULL THEN 'openalex-topic' ELSE 'unavailable' END,
          CASE WHEN keywords_json IS NOT NULL THEN 4 ELSE 0 END,
          CASE WHEN keywords_json IS NOT NULL THEN 'value' ELSE 'unavailable' END,
-         CASE WHEN keywords_json IS NOT NULL THEN payload_file || '#' || openalex_id END
+         CASE WHEN keywords_json IS NOT NULL THEN payload_file || '#' || openalex_id END,
+         route, direction, seed_record_id, round, source
     FROM registered_records
   UNION ALL
   SELECT record_id, 'openalex', query_run_id, doi, title, abstract, year,
@@ -325,5 +350,6 @@ CREATE VIEW records_all AS
          abstract_source, abstract_level, abstract_outcome, abstract_payload_ref,
          authors_source, authors_level, authors_outcome, authors_payload_ref,
          affiliations_source, affiliations_level, affiliations_outcome, affiliations_payload_ref,
-         keywords_source, keywords_level, keywords_outcome, keywords_payload_ref
+         keywords_source, keywords_level, keywords_outcome, keywords_payload_ref,
+         NULL, NULL, NULL, NULL, NULL
     FROM openalex_records;

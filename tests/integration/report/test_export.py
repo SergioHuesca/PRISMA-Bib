@@ -103,6 +103,10 @@ def test_export__source_csv__reproduces_the_figure_values(project: Project) -> N
             # Zero forwarded unsures draw no line (byte-identical to before ADR 0049).
             assert "of which unsure" not in svg
             continue
+        if stage.startswith("registered_citation_") and not int(value):
+            # No citation-search registration draws no line (byte-identical to before ADR 0050).
+            assert "citation searching" not in svg
+            continue
         # Anchored to the field's own label, not searched for across the whole
         # document: `value in svg` matches any integer anywhere, including the
         # x/y geometry, which is the inert form this project's diagram test

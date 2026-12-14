@@ -166,7 +166,7 @@ def test_loader__one_row_per_sealed_run_in_openalex_search_runs(tmp_path: Path) 
 # -- the view -------------------------------------------------------------------------------------
 
 
-def test_records_all__openalex_branch__origin_openalex_and_32_columns(tmp_path: Path) -> None:
+def test_records_all__openalex_branch__origin_openalex_and_37_columns(tmp_path: Path) -> None:
     project = one_run(tmp_path, work(1))
     connection = connect(project, read_only=True)
     try:
@@ -177,8 +177,11 @@ def test_records_all__openalex_branch__origin_openalex_and_32_columns(tmp_path: 
         connection.close()
     got = dict(zip(columns, row, strict=True))
 
-    assert len(columns) == 32
+    assert len(columns) == 37  # ADR 0050 added five citation columns, NULL on this branch
     assert (got["origin"], got["run_id"]) == ("openalex", _RUN_A)
+    assert [got[c] for c in ("route", "direction", "seed_record_id", "round", "source")] == [
+        None
+    ] * 5
     assert got["record_id"] == "openalex:https://openalex.org/W1"
     assert (got["venue_type"], got["venue_name"]) == ("journal", "Journal 1")
     assert (got["cover_date"], got["venue_id"], got["open_access"]) == (None, None, None)
