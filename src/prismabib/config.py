@@ -112,6 +112,8 @@ class Settings(BaseSettings):
     elsevier_sd_api_key: SecretStr | None = None
     unpaywall_email: str | None = None
     openalex_api_key: SecretStr | None = None
+    #: Optional Semantic Scholar Graph API key (ADR 0050); sent as ``x-api-key``, never stored.
+    semantic_scholar_api_key: SecretStr | None = None
     prismabib_projects_root: Path = Path("./projects")
 
     def __init__(self, **data: Any) -> None:

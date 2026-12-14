@@ -33,15 +33,31 @@ def registered_sentence(numbers: Mapping[str, Any]) -> str:
 
     Returns:
         ``"N records, of which M are registrations from a manual Google Scholar
-        search (ADR 0029)."``; empty for a project without registrations,
-        where the sentence would assert nothing.
+        search (ADR 0029)."``; with citation-search registrations (ADR 0050) the
+        registrations are split into backward, forward and (when any) manual ones.
+        Empty for a project without registrations, where the sentence would assert
+        nothing.
     """
     registered = int(numbers["flow.registered"])
     if not registered:
         return ""
+    backward = int(numbers.get("flow.registered_citation_backward", 0))
+    forward = int(numbers.get("flow.registered_citation_forward", 0))
+    if not backward and not forward:
+        return (
+            f"{numbers['corpus.size']} records, of which {registered} are registrations "
+            "from a manual Google Scholar search (ADR 0029)."
+        )
+    # ADR 0050: name the citation-search part by direction, and the manual part when there is one.
+    manual = registered - backward - forward
+    parts = [
+        f"{backward} from backward citation searching",
+        f"{forward} from forward citation searching",
+        *([f"{manual} from a manual Google Scholar search"] if manual else []),
+    ]
     return (
-        f"{numbers['corpus.size']} records, of which {registered} are registrations "
-        "from a manual Google Scholar search (ADR 0029)."
+        f"{numbers['corpus.size']} records, of which {registered} are registrations: "
+        f"{', '.join(parts[:-1])} and {parts[-1]} (ADR 0029, ADR 0050)."
     )
 
 

@@ -80,6 +80,9 @@ SCOPUS_CASCADE_DIRNAME = "scopus-cascade"
 #: The OpenAlex works-search runs under ``raw/openalex-search/<run_id>/`` (ADR 0042 Decision 4).
 OPENALEX_SEARCH_DIRNAME = "openalex-search"
 
+#: The Semantic Scholar lookups under ``raw/semanticscholar/<run_id>/`` (ADR 0050).
+SEMANTIC_SCHOLAR_DIRNAME = "semanticscholar"
+
 #: Every immediate child of ``raw/`` that is not a search run directory. Any
 #: code iterating ``raw/`` looking for runs must skip these by name rather than
 #: relying on their contents to disqualify them.
@@ -90,6 +93,7 @@ NON_RUN_DIRNAMES = frozenset(
         OPENALEX_DIRNAME,
         SCOPUS_CASCADE_DIRNAME,
         OPENALEX_SEARCH_DIRNAME,
+        SEMANTIC_SCHOLAR_DIRNAME,
     }
 )
 
@@ -179,6 +183,7 @@ __all__ = [
     "OPENALEX_SEARCH_DIRNAME",
     "RUN_MANIFEST_FILENAME",
     "SCOPUS_CASCADE_DIRNAME",
+    "SEMANTIC_SCHOLAR_DIRNAME",
     "SealedRunError",
     "atomic_write_bytes",
     "guard_writable",

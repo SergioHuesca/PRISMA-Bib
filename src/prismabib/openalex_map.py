@@ -32,6 +32,12 @@ open; this module fixes it)::
                         .encode("utf-8")).hexdigest()
 
 ``asjc_name`` is the ASJC spelling for ``qualifier`` rows and null for ``exact``.
+
+**Version 2** (ADR 0050) maps three more work types, ``preprint``, ``dissertation`` and
+``report``, to doc types of the same names, and changes nothing else. Only a registration on
+the ``citation_search`` route is classified under it; a manual registration keeps version 1,
+so a manual registration of a preprint is still refused. ``KNOWN_MAPS`` pins the digest of
+each version, so an event naming version 1 keeps loading against the version 1 tables.
 """
 
 from __future__ import annotations
@@ -44,10 +50,20 @@ from typing import Any, Final, NamedTuple
 
 from prismabib.errors import PrismabibError
 
-MAP_VERSION: Final = "1"
+#: The latest classification map version (ADR 0050). A ``citation_search`` registration is
+#: classified under it.
+MAP_VERSION: Final = "2"
 MAP_SHA256: Final = (
+    "7d30a6a197a61971f6c17511e52cbe5d5c8d9bcdc44c092b3bea8ec15797604c"  # pragma: allowlist secret
+)
+#: The version a ``manual_search`` registration is classified under: the ADR 0032 tables.
+MANUAL_MAP_VERSION: Final = "1"
+MAP_V1_SHA256: Final = (
     "801149ebb3c2b6114a54034909f4719d6ab179ba0eceaa53b0f4fa89a03d20f1"  # pragma: allowlist secret
 )
+#: Every version this code holds, with its pinned digest. A ``register`` event naming any other
+#: pair fails to load (ADR 0032 Decision 3).
+KNOWN_MAPS: Final[Mapping[str, str]] = {MANUAL_MAP_VERSION: MAP_V1_SHA256, MAP_VERSION: MAP_SHA256}
 
 
 class ClassificationRefusal(PrismabibError):
@@ -351,6 +367,13 @@ _TYPE_ROWS: Final[tuple[tuple[str, str | None], ...]] = (
     ("supplementary-materials", None),
 )
 
+#: Version 2 (ADR 0050): the three work types citation searching finds that version 1 refuses.
+_TYPE_ROWS_V2_ADDED: Final[tuple[tuple[str, str], ...]] = (
+    ("dissertation", "dissertation"),
+    ("preprint", "preprint"),
+    ("report", "report"),
+)
+
 _SOURCE_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("journal", "journal"),
     ("conference", "conference"),
@@ -380,74 +403,107 @@ class MapProvenance(NamedTuple):
     subject_map_sha256: str
 
 
-def map_provenance() -> MapProvenance:
-    """Provenance fields a ``register`` event records."""
-    return MapProvenance(MAP_VERSION, MAP_SHA256)
+def map_provenance(version: str = MANUAL_MAP_VERSION) -> MapProvenance:
+    """Provenance fields a ``register`` event records, for the map ``version`` it was classified under.
+
+    Raises:
+        ClassificationRefusal: For a version this code does not hold.
+    """
+    return MapProvenance(version, _known(version))
 
 
+#: The version 1 work-type table (ADR 0032 (b)); also what the OpenAlex search loader reads.
 TYPE_TO_DOC_TYPE: Final[Mapping[str, str | None]] = dict(_TYPE_ROWS)
+#: The version 2 work-type table (ADR 0050): version 1 with three refused types mapped.
+TYPE_TO_DOC_TYPE_V2: Final[Mapping[str, str | None]] = {
+    **TYPE_TO_DOC_TYPE,
+    **dict(_TYPE_ROWS_V2_ADDED),
+}
+_TYPE_TABLES: Final[Mapping[str, Mapping[str, str | None]]] = {
+    MANUAL_MAP_VERSION: TYPE_TO_DOC_TYPE,
+    MAP_VERSION: TYPE_TO_DOC_TYPE_V2,
+}
 SOURCE_TYPE_TO_VENUE_TYPE: Final[Mapping[str, str]] = dict(_SOURCE_ROWS)
 
 
-def canonical_tables() -> dict[str, Any]:
-    """The three tables in the canonical shape that ``MAP_SHA256`` hashes."""
+def _known(version: str) -> str:
+    """The pinned digest of ``version``; a version this code does not hold is refused."""
+    if version not in KNOWN_MAPS:
+        raise ClassificationRefusal(f"classification map version {version!r} is not known")
+    return KNOWN_MAPS[version]
+
+
+def canonical_tables(version: str = MANUAL_MAP_VERSION) -> dict[str, Any]:
+    """The three tables of map ``version`` in the canonical shape its digest hashes."""
+    _known(version)
+    type_rows = dict(_TYPE_ROWS)
+    if version == MAP_VERSION:
+        type_rows.update(_TYPE_ROWS_V2_ADDED)
     return {
         "SUBFIELD_TO_ASJC": {
             sid: {"asjc": code, "asjc_name": an, "exact": ex, "name": name}
             for sid, name, code, ex, an in _SUBFIELD_ROWS
         },
-        "TYPE_TO_DOC_TYPE": dict(_TYPE_ROWS),
+        "TYPE_TO_DOC_TYPE": type_rows,
         "SOURCE_TYPE_TO_VENUE_TYPE": dict(_SOURCE_ROWS),
     }
 
 
-def compute_map_sha256() -> str:
-    """Recompute the digest from the tables (``MAP_SHA256`` must equal it)."""
-    blob = json.dumps(canonical_tables(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def compute_map_sha256(version: str = MANUAL_MAP_VERSION) -> str:
+    """Recompute the digest of map ``version`` from the tables (``KNOWN_MAPS`` must equal it)."""
+    blob = json.dumps(
+        canonical_tables(version), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _refuse(what: str, value: object) -> ClassificationRefusal:
-    return ClassificationRefusal(
-        f"{what} {value!r} is not in classification map version {MAP_VERSION}"
-    )
+def _refuse(what: str, value: object, version: str) -> ClassificationRefusal:
+    return ClassificationRefusal(f"{what} {value!r} is not in classification map version {version}")
 
 
-def subfield_to_asjc(subfield_id: str | int) -> SubjectArea:
+def subfield_to_asjc(subfield_id: str | int, *, version: str = MANUAL_MAP_VERSION) -> SubjectArea:
     """Map an OpenAlex subfield id to its ASJC code.
 
     Accepts only a bare id (``1204`` or ``"1204"``) or exactly
-    ``https://openalex.org/subfields/1204`` (optional trailing slash).
+    ``https://openalex.org/subfields/1204`` (optional trailing slash). The table is the same in
+    every version; ``version`` is the one a refusal names.
     """
     m = None if isinstance(subfield_id, bool) else _SUBFIELD_ID.fullmatch(str(subfield_id))
     key = m and (m["url"] or m["bare"])
     if not key or key not in SUBFIELD_TO_ASJC:
-        raise _refuse("subfield", subfield_id)
+        raise _refuse("subfield", subfield_id, version)
     return SUBFIELD_TO_ASJC[key]
 
 
-def work_type_to_doc_type(work_type: str) -> str:
-    """Map an OpenAlex work ``type`` to the engine's ``doc_type`` description."""
-    doc_type = TYPE_TO_DOC_TYPE.get(work_type)
-    if doc_type is None:  # unknown, or one of the 17 refused types
-        raise _refuse("type", work_type)
+def work_type_to_doc_type(work_type: str, *, version: str = MANUAL_MAP_VERSION) -> str:
+    """Map an OpenAlex work ``type`` to the engine's ``doc_type`` description.
+
+    ``version`` picks the type table: version 1 (a manual registration) refuses ``preprint``,
+    ``dissertation`` and ``report``; version 2 (a citation-search registration) maps them.
+    """
+    _known(version)
+    doc_type = _TYPE_TABLES[version].get(work_type)
+    if doc_type is None:  # unknown, or one of the refused types of that version
+        raise _refuse("type", work_type, version)
     return doc_type
 
 
-def source_type_to_venue_type(source_type: str | None) -> str:
+def source_type_to_venue_type(source_type: str | None, *, version: str = MANUAL_MAP_VERSION) -> str:
     """Map ``primary_location.source.type`` to the closed ``venue_type`` set."""
     venue_type = SOURCE_TYPE_TO_VENUE_TYPE.get(source_type) if source_type else None
     if venue_type is None:
-        raise _refuse("source type", source_type)
+        raise _refuse("source type", source_type, version)
     return venue_type
 
 
-def primary_topic_to_subject_area(primary_topic: Mapping[str, Any] | None) -> SubjectArea:
+def primary_topic_to_subject_area(
+    primary_topic: Mapping[str, Any] | None, *, version: str = MANUAL_MAP_VERSION
+) -> SubjectArea:
     """Subject area from ``primary_topic.subfield.id`` only (never ``topics[1:]``)."""
     subfield = (primary_topic or {}).get("subfield") or {}
     subfield_id = subfield.get("id")
     if subfield_id is None:
         raise ClassificationRefusal(
-            f"primary_topic.subfield.id is missing; classification map version {MAP_VERSION}"
+            f"primary_topic.subfield.id is missing; classification map version {version}"
         )
-    return subfield_to_asjc(subfield_id)
+    return subfield_to_asjc(subfield_id, version=version)

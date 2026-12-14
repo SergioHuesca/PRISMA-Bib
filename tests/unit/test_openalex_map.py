@@ -20,6 +20,10 @@ _ADR = (
 _PINNED_SHA256 = (
     "801149ebb3c2b6114a54034909f4719d6ab179ba0eceaa53b0f4fa89a03d20f1"  # pragma: allowlist secret
 )
+_PINNED_V2_SHA256 = (
+    "7d30a6a197a61971f6c17511e52cbe5d5c8d9bcdc44c092b3bea8ec15797604c"  # pragma: allowlist secret
+)
+_ADR_0050 = _ADR.with_name("0050-citation-search-registrations.md")
 
 
 def _adr_text(start: str, end: str) -> str:
@@ -217,13 +221,15 @@ def test_primary_topic_to_subject_area__unmapped_subfield__is_refused() -> None:
 
 
 @pytest.mark.unit
-def test_map_version__is_1() -> None:
-    assert m.MAP_VERSION == "1"
+def test_map_version__latest_is_2_and_manual_registrations_keep_1() -> None:
+    assert (m.MAP_VERSION, m.MANUAL_MAP_VERSION) == ("2", "1")
+    assert dict(m.KNOWN_MAPS) == {"1": _PINNED_SHA256, "2": _PINNED_V2_SHA256}
 
 
 @pytest.mark.unit
 def test_map_sha256__equals_recomputed_digest_and_pinned_value() -> None:
-    assert m.compute_map_sha256() == m.MAP_SHA256 == _PINNED_SHA256
+    assert m.compute_map_sha256() == m.MAP_V1_SHA256 == _PINNED_SHA256
+    assert m.compute_map_sha256("2") == m.MAP_SHA256 == _PINNED_V2_SHA256
 
 
 @pytest.mark.unit
@@ -232,13 +238,14 @@ def test_map_sha256__canonical_form__sorted_compact_utf8() -> None:
         m.canonical_tables(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     assert blob.startswith('{"SOURCE_TYPE_TO_VENUE_TYPE":{"book series":"book"')
-    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == m.MAP_SHA256
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == m.MAP_V1_SHA256
 
 
 @pytest.mark.unit
 def test_map_sha256__table_edit__changes_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(m, "_SOURCE_ROWS", (*m._SOURCE_ROWS, ("x", "other")))
-    assert m.compute_map_sha256() != m.MAP_SHA256
+    assert m.compute_map_sha256() != m.MAP_V1_SHA256
+    assert m.compute_map_sha256("2") != m.MAP_SHA256
 
 
 @pytest.mark.unit
@@ -281,3 +288,40 @@ def test_source_table__against_adr_markdown__identical() -> None:
     expected = dict(re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| judgement", block, re.MULTILINE))
     assert expected == m.SOURCE_TYPE_TO_VENUE_TYPE
     assert len(expected) == 7
+
+
+# -- version 2 (ADR 0050) ------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("work_type", ["preprint", "dissertation", "report"])
+def test_work_type_to_doc_type__version_2__maps_the_three_citation_types(work_type: str) -> None:
+    assert m.work_type_to_doc_type(work_type, version="2") == work_type
+    with pytest.raises(m.ClassificationRefusal, match=r"classification map version 1$"):
+        m.work_type_to_doc_type(work_type)
+
+
+@pytest.mark.unit
+def test_type_table_v2__differs_from_v1_only_by_the_three_types() -> None:
+    changed = {k for k in m.TYPE_TO_DOC_TYPE if m.TYPE_TO_DOC_TYPE[k] != m.TYPE_TO_DOC_TYPE_V2[k]}
+    assert changed == {"preprint", "dissertation", "report"}
+    assert set(m.TYPE_TO_DOC_TYPE_V2) == set(m.TYPE_TO_DOC_TYPE)
+
+
+@pytest.mark.unit
+def test_type_table_v2__additions_against_adr_0050__identical() -> None:
+    text = _ADR_0050.read_text(encoding="utf-8")
+    block = text[
+        text.index("**(b) Work type, version 2") : text.index("A `citation_search` registration")
+    ]
+    rows = dict(re.findall(r"^\s*\| `([^`]+)` \| `([^`]+)` \|$", block, re.MULTILINE))
+    assert rows == dict(m._TYPE_ROWS_V2_ADDED)
+
+
+@pytest.mark.unit
+def test_map_provenance__unknown_version__is_refused() -> None:
+    assert m.map_provenance("2") == ("2", _PINNED_V2_SHA256)
+    with pytest.raises(m.ClassificationRefusal, match="version '3' is not known"):
+        m.map_provenance("3")
+    with pytest.raises(m.ClassificationRefusal, match="version '3' is not known"):
+        m.work_type_to_doc_type("article", version="3")

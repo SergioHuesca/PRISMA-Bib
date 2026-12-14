@@ -34,7 +34,11 @@ from prismabib.capture.registrations import (
     reverse_registration,
 )
 from prismabib.errors import LogError, StoreError
-from prismabib.openalex_map import MAP_SHA256, MAP_VERSION, ClassificationRefusal
+from prismabib.openalex_map import (
+    MANUAL_MAP_VERSION,
+    MAP_V1_SHA256,
+    ClassificationRefusal,
+)
 from prismabib.project import Project
 from prismabib.store import load as load_module
 from prismabib.store.checksums import table_checksum, table_checksums
@@ -243,8 +247,9 @@ def test_register_candidate__doi_match__writes_one_complete_event(env: Env) -> N
             (env.project.raw_dir / PAYLOAD).read_bytes()
         ).hexdigest(),
         "doi": DOI_ONE,
-        "subject_map_version": MAP_VERSION,
-        "subject_map_sha256": MAP_SHA256,
+        # ADR 0050: a manual registration still names map version 1, byte for byte as before.
+        "subject_map_version": MANUAL_MAP_VERSION,
+        "subject_map_sha256": MAP_V1_SHA256,
     }
     sidecar = registration_log(env.project.registrations_path).checksum_path.read_text()
     assert (
@@ -713,6 +718,12 @@ def test_build_store__registration__row_appears_with_every_derived_column(env: E
         datetime(2026, 10, 23, 12, 0),  # noqa: DTZ001  (a naive TIMESTAMP column reads back naive)
         None,  # authors_json, affiliations_json, keywords_json: the fixture body has none (ADR 0041)
         None,
+        None,
+        "manual_search",  # route, direction, seed_record_id, round, source, semantic_scholar_id
+        None,
+        None,
+        None,
+        "openalex",
         None,
     )
     assert env.rows("SELECT area_code FROM subject_areas WHERE record_id = ?", event.record_id) == [

@@ -444,6 +444,7 @@ class AppendOnlyLog(Generic[TEvent]):
         writer_name: str,
         labour: str,
         backend: _LockBackend | None = None,
+        accepted_schema_versions: frozenset[int] | None = None,
     ) -> None:
         """Open an append-only log bound to ``path``.
 
@@ -466,11 +467,19 @@ class AppendOnlyLog(Generic[TEvent]):
                 a truncated final line, e.g. ``"the UI or DecisionLog.append"``.
             backend: The lock backend. Defaults to the process-wide
                 :data:`_LOCK_BACKEND`, selected once per platform at import.
+            accepted_schema_versions: Every ``schema_version`` the log reads, for a log whose
+                older lines stay valid next to newer ones (the registration log, ADR 0050).
+                ``None`` (the default) accepts ``current_schema_version`` alone.
         """
         self._path = path
         self._checksum_path = path.with_name(path.name + ".sha256")
         self._model = model
         self._current_schema_version = current_schema_version
+        self._accepted_schema_versions = (
+            frozenset({current_schema_version})
+            if accepted_schema_versions is None
+            else accepted_schema_versions
+        )
         self._event_id = event_id
         self._noun = noun
         self._event_description = event_description
@@ -826,7 +835,7 @@ class AppendOnlyLog(Generic[TEvent]):
             except json.JSONDecodeError as exc:
                 raise LogError(f"{self._path}:{line_number}: malformed JSON: {exc}") from exc
             schema_version = payload.get("schema_version")
-            if schema_version != self._current_schema_version:
+            if schema_version not in self._accepted_schema_versions:
                 # pragma: no mutate start  -- diagnostic prose; see [tool.mutmut] in pyproject.toml
                 raise LogError(
                     f"{self._path}:{line_number}: unknown schema_version "

@@ -239,11 +239,17 @@ def test_provenance_conflicts__second_row_for_one_key__is_refused() -> None:
 
 
 @pytest.mark.unit
-def test_registered_records__ends_with_three_nullable_json_columns() -> None:
+def test_registered_records__three_nullable_json_columns_then_the_citation_columns() -> None:
     connection = _connection()
     info = connection.execute("PRAGMA table_info('registered_records')").fetchall()
-    assert [r[1] for r in info[-3:]] == ["authors_json", "affiliations_json", "keywords_json"]
-    assert not any(r[3] for r in info[-3:])
+    names = [r[1] for r in info]
+    json_at = names.index("registered_ts") + 1
+    assert names[json_at : json_at + 3] == ["authors_json", "affiliations_json", "keywords_json"]
+    assert not any(r[3] for r in info[json_at : json_at + 3])
+    # ADR 0050: the citation-search columns close the table.
+    assert names[json_at + 3 :] == [
+        "route", "direction", "seed_record_id", "round", "source", "semantic_scholar_id",
+    ]  # fmt: skip
 
 
 @pytest.mark.unit
@@ -259,12 +265,15 @@ def test_records_all__carries_the_sixteen_columns_for_both_origins() -> None:
     connection.execute(
         "INSERT INTO registered_records VALUES ('registered:e','e','10.1/x','T','An abstract',"
         "2020,'article',NULL,'journal','J','https://openalex.org/W9','openalex/o/response-0000.jsonl',"
-        "0,'doi','kp','2026-01-01 00:00:00','[\"Ann Lee\"]',NULL,'[\"Graphs\"]')"
+        "0,'doi','kp','2026-01-01 00:00:00','[\"Ann Lee\"]',NULL,'[\"Graphs\"]',"
+        "'manual_search',NULL,NULL,NULL,'openalex',NULL)"
     )
     cols = [r[1] for r in connection.execute("PRAGMA table_info('records_all')").fetchall()]
-    assert cols[-16:] == [
+    # The sixteen provenance columns, then ADR 0050's five citation-search columns.
+    assert cols[-21:-5] == [
         f"{f}_{s}" for f in FIELDS for s in ("source", "level", "outcome", "payload_ref")
     ]
+    assert cols[-5:] == ["route", "direction", "seed_record_id", "round", "source"]
     scopus = connection.execute(
         "SELECT abstract_source, abstract_level, authors_source FROM records_all "
         "WHERE origin = 'scopus'"

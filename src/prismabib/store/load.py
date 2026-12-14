@@ -198,6 +198,8 @@ from prismabib.capture.manifest import (
 )
 from prismabib.capture.registrations import (
     RECORD_ID_PREFIX,
+    DerivedRegistration,
+    RegisterEvent,
     RegistrationRefusal,
     active_registrations,
     derive_registered_values,
@@ -3468,6 +3470,48 @@ def _apply_provenance(project: Project, acc: _Accumulator) -> dict[str, int | st
     return report
 
 
+def _paper_index(
+    rows: Sequence[tuple[Any, ...]],
+) -> tuple[dict[str, list[str]], dict[tuple[str, int], list[str]]]:
+    """Record ids by normalised DOI and by (normalised title, year), for the supersede check."""
+    by_doi: dict[str, list[str]] = {}
+    by_title: dict[tuple[str, int], list[str]] = {}
+    for row in rows:
+        record_id, doi, title, year = row[0], row[2], row[3], row[5]
+        if doi:
+            by_doi.setdefault(_openalex.normalise_doi(doi), []).append(record_id)
+        if title and year is not None:
+            by_title.setdefault((normalise_title(title), year), []).append(record_id)
+    return by_doi, by_title
+
+
+def _scopus_superseder(
+    event: RegisterEvent,
+    derived: DerivedRegistration,
+    by_doi: Mapping[str, list[str]],
+    by_title: Mapping[tuple[str, int], list[str]],
+) -> tuple[str, Literal["doi", "title_year"]] | None:
+    """The Scopus record that supersedes a registration, and the rule it matched on.
+
+    A DOI-less registration (ADR 0050) is matched by normalised title and year only. A
+    citation-search registration of a paper that a Scopus record held but the automated set
+    removed by subject area names that record (``scopus_excluded_duplicate``); it is not
+    superseded by it, only by another record that holds the paper.
+    """
+    allowed = {event.scopus_excluded_duplicate} - {None}
+    by_doi_hit = [r for r in by_doi.get(derived.doi or "", []) if r not in allowed]
+    by_title_hit = [
+        r
+        for r in by_title.get((normalise_title(derived.title), derived.year), [])
+        if r not in allowed
+    ]
+    if by_doi_hit:
+        return min(by_doi_hit), "doi"
+    if by_title_hit:
+        return min(by_title_hit), "title_year"
+    return None
+
+
 def _fold_registrations(
     project: Project, acc: _Accumulator
 ) -> list[tuple[str, str, Literal["doi", "title_year"]]]:
@@ -3497,22 +3541,8 @@ def _fold_registrations(
     events = load_registration_events(project.registrations_path)
     if not events:
         return []
-    by_doi: dict[str, list[str]] = {}
-    by_title: dict[tuple[str, int], list[str]] = {}
-    for row in acc.records:
-        record_id, doi, title, year = row[0], row[2], row[3], row[5]
-        if doi:
-            by_doi.setdefault(_openalex.normalise_doi(doi), []).append(record_id)
-        if title and year is not None:
-            by_title.setdefault((normalise_title(title), year), []).append(record_id)
-    oa_by_doi: dict[str, list[str]] = {}
-    oa_by_title: dict[tuple[str, int], list[str]] = {}
-    for oa_row in acc.openalex_rows:
-        record_id, doi, title, year = oa_row[0], oa_row[2], oa_row[3], oa_row[5]
-        if doi:
-            oa_by_doi.setdefault(_openalex.normalise_doi(doi), []).append(record_id)
-        if title and year is not None:
-            oa_by_title.setdefault((normalise_title(title), year), []).append(record_id)
+    by_doi, by_title = _paper_index(acc.records)
+    oa_by_doi, oa_by_title = _paper_index(acc.openalex_rows)
     pending: list[tuple[str, str, Literal["doi", "title_year"]]] = []
     for event in active_registrations(events):
         try:
@@ -3523,12 +3553,11 @@ def _fold_registrations(
                 f"registration {event.record_id} cannot be loaded: {exc}. Reversing the "
                 "registration (reverse_registration) unblocks the build."
             ) from exc
-        by_doi_hit = by_doi.get(derived.doi)
-        hit = by_doi_hit or by_title.get((normalise_title(derived.title), derived.year))
-        if hit:
-            pending.append((event.event_id, min(hit), "doi" if by_doi_hit else "title_year"))
+        scopus_hit = _scopus_superseder(event, derived, by_doi, by_title)
+        if scopus_hit is not None:
+            pending.append((event.event_id, *scopus_hit))
             continue
-        oa_doi_hit = oa_by_doi.get(derived.doi)
+        oa_doi_hit = oa_by_doi.get(derived.doi or "")
         oa_hit = oa_doi_hit or oa_by_title.get((normalise_title(derived.title), derived.year))
         if oa_hit:  # held in both tables: named in the build report and superseded (Decision 9)
             rule: Literal["doi", "title_year"] = "doi" if oa_doi_hit else "title_year"
@@ -3556,9 +3585,16 @@ def _fold_registrations(
                 values.authors_json,
                 values.affiliations_json,
                 values.keywords_json,
+                event.route,
+                event.direction,
+                event.seed_record_id,
+                event.round,
+                event.source,
+                derived.semantic_scholar_id,
             )
         )
-        acc.subject_areas.add((event.record_id, derived.subject_code))
+        if derived.subject_code is not None:  # None only on the citation-search route
+            acc.subject_areas.add((event.record_id, derived.subject_code))
     acc.registered_rows.sort()
     return pending
 

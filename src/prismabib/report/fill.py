@@ -126,8 +126,15 @@ def _require_mapping(numbers: object) -> Mapping[str, Any]:
 _OPTIONAL_PREFIX = "methods."
 
 #: Single keys that may go uncited. ADR 0049's count is 0 for every project
-#: without the opt-in, so requiring it would break every existing template.
-_OPTIONAL_KEYS: frozenset[str] = frozenset({"flow.unsure_forwarded_title_abstract"})
+#: without the opt-in, and ADR 0050's two citation-search counts are 0 for every project
+#: without citation searching, so requiring them would break every existing template.
+_OPTIONAL_KEYS: frozenset[str] = frozenset(
+    {
+        "flow.unsure_forwarded_title_abstract",
+        "flow.registered_citation_backward",
+        "flow.registered_citation_forward",
+    }
+)
 
 
 def _optional(key: str) -> bool:
@@ -167,7 +174,8 @@ def fill_manuscript(text: str, numbers: Mapping[str, Any], *, escape_latex: bool
     Raises:
         FillError: If the manuscript cites a key ``numbers`` does not define,
             or if ``numbers`` defines a key the manuscript never cites (``methods.*``
-            keys and ``flow.unsure_forwarded_title_abstract`` are optional and exempt). The
+            keys, ``flow.unsure_forwarded_title_abstract`` and the two
+            ``flow.registered_citation_*`` keys are optional and exempt). The
             message lists both sets in sorted order.
         ValidationError: If ``numbers`` is not a mapping of scalars.
     """

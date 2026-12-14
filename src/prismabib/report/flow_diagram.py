@@ -203,6 +203,27 @@ def _note_text(x: int, y: int, lines: Sequence[str]) -> str:
     )
 
 
+def _other_methods_lines(counts: FlowCounts) -> list[str]:
+    """The other-methods box (ADR 0033, ADR 0050).
+
+    Without citation-search registrations the box is exactly as before. With them, one line per
+    direction follows the total, and the manual line only when manual registrations exist.
+    """
+    backward = counts.registered_citation_backward
+    forward = counts.registered_citation_forward
+    lines = [f"Records identified from other methods (n = {counts.registered})"]
+    manual_line = "reviewer registrations from a manual Google Scholar search"
+    if not backward and not forward:
+        return [*lines, manual_line]
+    manual = counts.registered - backward - forward
+    return [
+        *lines,
+        f"citation searching, backward (n = {backward})",
+        f"citation searching, forward (n = {forward})",
+        *([f"{manual_line} (n = {manual})"] if manual else []),
+    ]
+
+
 def _title_abstract_leftover(counts: FlowCounts, *, unsure_to_fulltext: bool) -> list[str]:
     """The title/abstract box's exclusion line(s).
 
@@ -302,14 +323,7 @@ def flow_diagram_svg(
     # second column), not a stage in the Scopus chain. Absent when nothing was registered, so a
     # Scopus-only project renders the same bytes as before the field existed (the ADRs do not
     # say whether it is drawn at zero).
-    side_lines = (
-        [
-            f"Records identified from other methods (n = {counts.registered})",
-            "reviewer registrations from a manual Google Scholar search",
-        ]
-        if counts.registered
-        else None
-    )
+    side_lines = _other_methods_lines(counts) if counts.registered else None
 
     body: list[str] = []
     y = _TOP_Y

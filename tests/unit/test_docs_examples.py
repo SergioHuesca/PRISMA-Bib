@@ -177,6 +177,8 @@ def test_docs__sample_prisma_diagrams__add_up(page: Path) -> None:
         counts = FlowCounts(
             **fields,
             registered=0,
+            registered_citation_backward=0,
+            registered_citation_forward=0,
             unsure_forwarded_title_abstract=0,
             excluded_fulltext={"REASON": total} if total else {},
             excluded_automated_by_reason={

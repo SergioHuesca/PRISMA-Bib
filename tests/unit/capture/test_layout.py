@@ -38,6 +38,7 @@ from prismabib.capture.layout import (
     OPENALEX_SEARCH_DIRNAME,
     RUN_MANIFEST_FILENAME,
     SCOPUS_CASCADE_DIRNAME,
+    SEMANTIC_SCHOLAR_DIRNAME,
     SealedRunError,
     atomic_write_bytes,
     guard_writable,
@@ -55,6 +56,7 @@ def test_layout__non_run_dirnames__names_both_non_run_directories() -> None:
         OPENALEX_DIRNAME,
         OPENALEX_SEARCH_DIRNAME,
         SCOPUS_CASCADE_DIRNAME,
+        SEMANTIC_SCHOLAR_DIRNAME,
     }
 
 
@@ -215,6 +217,7 @@ def test_layout__module__exports_exactly_the_shared_vocabulary() -> None:
         "OPENALEX_SEARCH_DIRNAME",
         "RUN_MANIFEST_FILENAME",
         "SCOPUS_CASCADE_DIRNAME",
+        "SEMANTIC_SCHOLAR_DIRNAME",
         "SealedRunError",
         "atomic_write_bytes",
         "guard_writable",

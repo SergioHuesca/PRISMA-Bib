@@ -335,3 +335,123 @@ def test_registrations_module__source__never_imports_decisionlog_or_calls_write_
     assert ".write_event(" not in source
     assert "append_event" not in source
     assert ".append_if(" in source
+
+
+# -- ADR 0050: the citation-search route on the event model ---------------------------------------
+
+
+def _citation(**overrides: Any) -> RegisterEvent:
+    fields: dict[str, Any] = {
+        "schema_version": 2,
+        "route": "citation_search",
+        "direction": "backward",
+        "seed_record_id": "scopus:2-s2.0-1",
+        "round": 1,
+    }
+    fields.update(overrides)
+    return _register(**fields)
+
+
+@pytest.mark.unit
+def test_register_event__citation_route__dumps_its_fields_and_version_2() -> None:
+    dumped = json.loads(_citation().model_dump_json())
+
+    assert (dumped["schema_version"], dumped["route"], dumped["direction"]) == (
+        2,
+        "citation_search",
+        "backward",
+    )
+    assert (dumped["seed_record_id"], dumped["round"]) == ("scopus:2-s2.0-1", 1)
+    assert "source" not in dumped and "scopus_excluded_duplicate" not in dumped
+
+
+@pytest.mark.unit
+def test_register_event__manual_route__dumps_no_adr_0050_field() -> None:
+    dumped = json.loads(_register().model_dump_json())
+
+    assert not {"route", "direction", "seed_record_id", "round", "source"} & set(dumped)
+    assert dumped["schema_version"] == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("missing", ["direction", "seed_record_id", "round"])
+def test_register_event__citation_route_without_a_citation_field__is_refused(missing: str) -> None:
+    with pytest.raises(
+        PydanticValidationError, match="requires direction, seed_record_id and round"
+    ):
+        _citation(**{missing: None})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "present", [{"direction": "forward"}, {"seed_record_id": "scopus:x"}, {"round": 1}]
+)
+def test_register_event__manual_route_with_a_citation_field__is_refused(
+    present: dict[str, Any],
+) -> None:
+    with pytest.raises(PydanticValidationError, match="refused on manual_search"):
+        _register(**present)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"round": 4}, "round must be 1 to 3"),
+        ({"round": 0}, "round must be 1 to 3"),
+        ({"schema_version": 1}, "citation_search register event is schema_version 2"),
+        ({"doi": None}, "needs match rule title_year or near_confirmed"),
+    ],
+)
+def test_register_event__citation_route_rules(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(PydanticValidationError, match=message):
+        _citation(**overrides)
+
+
+@pytest.mark.unit
+def test_register_event__doi_less_citation_on_title_year__is_valid() -> None:
+    assert _citation(doi=None, match_rule="title_year").doi is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"doi": None}, "a registration requires a DOI"),
+        ({"schema_version": 2}, "manual_search register event is schema_version 1"),
+        ({"source": "semantic_scholar"}, "allowed only on citation_search"),
+        ({"scopus_excluded_duplicate": "scopus:x"}, "allowed only on citation_search"),
+    ],
+)
+def test_register_event__manual_route_rules(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(PydanticValidationError, match=message):
+        _register(**overrides)
+
+
+@pytest.mark.unit
+def test_payload_address__exactly_one_work_id() -> None:
+    with pytest.raises(PydanticValidationError, match="exactly one of"):
+        PayloadAddress(file="f")
+    with pytest.raises(PydanticValidationError, match="exactly one of"):
+        PayloadAddress(file="f", openalex_id="W", semantic_scholar_id="S")
+    with pytest.raises(PydanticValidationError, match="must name a semantic_scholar work id"):
+        _citation(source="semantic_scholar")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("doi", "arxiv"),
+    [("10.48550/arxiv.2201.00001", "2201.00001"), ("10.1/x", None), (None, None)],
+)
+def test_arxiv_id_from_doi(doi: str | None, arxiv: str | None) -> None:
+    assert registrations.arxiv_id_from_doi(doi) == arxiv
+
+
+@pytest.mark.unit
+def test_classify_work__citation_route__unplaceable_topic_leaves_no_subject() -> None:
+    work = _works()[0]
+    work["primary_topic"] = None
+
+    with pytest.raises(ClassificationRefusal, match=r"primary_topic.subfield.id is missing"):
+        classify_work(work)
+    assert classify_work(work, route="citation_search").subject_code is None

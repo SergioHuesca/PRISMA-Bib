@@ -61,6 +61,7 @@ CAPABILITY_MODES: Final[dict[str, frozenset[str]]] = {
     "openalex_lookup": frozenset({"scopus+openalex", "openalex"}),
     "openalex_search": frozenset({"openalex"}),
     "scopus_key_test": _SCOPUS_SIDE,
+    "semantic_scholar_lookup": frozenset({"scopus+openalex", "openalex"}),
 }
 _CAPABILITY_WHY: Final[dict[str, str]] = {
     "scopus_search": "it searches Scopus",
@@ -70,6 +71,7 @@ _CAPABILITY_WHY: Final[dict[str, str]] = {
     "openalex_lookup": "it looks up Scopus-side records in OpenAlex",
     "openalex_search": "it searches OpenAlex as the primary source",
     "scopus_key_test": "it makes a Scopus request, and this mode does not use Scopus",
+    "semantic_scholar_lookup": "it looks up citation-search candidates for registration",
 }
 #: ``caller`` of ``capture_openalex`` -> its capability (ADR 0042 Decision 3).
 CALLER_CAPABILITY: Final[dict[str, str]] = {
@@ -86,6 +88,8 @@ COMMAND_MODES: Final[dict[str, frozenset[str]]] = {
     "openalex": frozenset({"scopus+openalex"}),
     "openalex-search": frozenset({"openalex"}),
     "register": frozenset({"scopus+openalex", "openalex"}),
+    "register-batch": frozenset({"scopus+openalex", "openalex"}),
+    "s2capture": frozenset({"scopus+openalex", "openalex"}),
     "registrations": _ALL,
     "reverse": _ALL,
     "candidates": _ALL,

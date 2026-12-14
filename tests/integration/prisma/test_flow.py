@@ -228,6 +228,8 @@ def test_flow_counts__project_with_no_runs__is_every_count_zero(tmp_path: Path) 
         duplicates_across_searches=0,
         removed_other_reasons=0,
         registered=0,
+        registered_citation_backward=0,
+        registered_citation_forward=0,
         excluded_automated=0,
         # Every precedence key is always present, including on an empty project:
         # the breakdown's key set is a contract that `numbers.json` and the PRISMA

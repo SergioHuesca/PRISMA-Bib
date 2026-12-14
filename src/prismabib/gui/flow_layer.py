@@ -79,6 +79,16 @@ def flow_rows(counts: FlowCounts, *, mode: str, unsure_to_fulltext: bool = False
     rows = [FlowRow(f"Records identified ({source})", counts.identified)]
     if counts.registered:  # its own line, never part of Identified
         rows.append(FlowRow("Registered records (added by a reviewer)", counts.registered))
+        # ADR 0050: the citation-search part, by direction, as the CLI shows it.
+        if counts.registered_citation_backward or counts.registered_citation_forward:
+            rows += [
+                FlowRow(
+                    "Citation searching, backward", counts.registered_citation_backward, indent=True
+                ),
+                FlowRow(
+                    "Citation searching, forward", counts.registered_citation_forward, indent=True
+                ),
+            ]
     rows += [
         FlowRow("Duplicates across searches", counts.duplicates_across_searches, True),
         FlowRow("Other reasons (unreadable capture entries)", counts.removed_other_reasons, True),

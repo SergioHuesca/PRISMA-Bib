@@ -57,6 +57,7 @@ _IMPLEMENTED_COMMANDS |= {
 }
 _IMPLEMENTED_COMMANDS |= {"manual-entry", "manual-reverse", "conflict-resolve", "conflict-reverse"}
 _IMPLEMENTED_COMMANDS |= {"sources", "doctor", "credentials", "gui"}
+_IMPLEMENTED_COMMANDS |= {"register-batch", "s2capture"}  # ADR 0050
 
 
 def _counts(**overrides: object) -> FlowCounts:
@@ -66,6 +67,8 @@ def _counts(**overrides: object) -> FlowCounts:
         "duplicates_across_searches": 0,
         "removed_other_reasons": 0,
         "registered": 0,
+        "registered_citation_backward": 0,
+        "registered_citation_forward": 0,
         "excluded_automated": 412,
         # Sums to excluded_automated, which equation 5 checks -- so this fixture
         # cannot drift into an inconsistent shape without failing.

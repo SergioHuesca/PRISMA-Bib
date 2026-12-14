@@ -52,6 +52,13 @@ As in PRISMA 2020: an investigation that may be described in several reports. Th
 **Registered record**:
 A record a reviewer adds because the search missed it. It is counted on its own line in the flow and never added to the identified count.
 
+**Route**:
+How a registered record was found: `manual_search` (a reviewer's manual Google Scholar search) or `citation_search` (following the references or the citations of a seed). It decides which eligibility tests the record takes and which line of the flow diagram counts it. Citation-search registrations also carry a direction, `backward` or `forward`, and a round, 1 to 3.
+
+**Seed**:
+The record whose references (backward) or citing papers (forward) led to a citation-search registration, named by its `seed_record_id`. In round 1 the seed is a record of the project; in rounds 2 and 3 it is an earlier citation-search registration.
+_Avoid_: source record, parent
+
 **Repeated entry**:
 A record returned again within one search by repeated reading, which a `STANDARD` search uses to reach every record of a result set. It is counted in the paging record. It is never a duplicate in the PRISMA diagram, and it is never added to the identified count.
 _Avoid_: duplicate

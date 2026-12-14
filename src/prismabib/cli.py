@@ -923,6 +923,92 @@ def register(
         _echo(f"registered {event.record_id} (event {event.event_id})")
 
 
+@app.command("register-batch")
+def register_batch_command(
+    slug: Annotated[str, typer.Argument(help="Project slug.")],
+    file: Annotated[
+        Path,
+        typer.Option(
+            "--file",
+            help=(
+                "Deduplicated citation-search candidates (CSV: title, year, seed_record_id, "
+                "direction, round; optional doi, language)."
+            ),
+        ),
+    ],
+    reviewer: Annotated[str, typer.Option("--reviewer", help="The named reviewer.")],
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print what would be sent to OpenAlex; write nothing."),
+    ] = False,
+    root: Annotated[Path | None, _ROOT_OPTION] = None,
+) -> None:
+    """Register a whole citation-search candidate file on the citation_search route (ADR 0050).
+
+    Per row: paste the candidate, look it up in OpenAlex, fall back to Semantic Scholar, then
+    register it. Rows it cannot register go to <file>.refused.csv with the reason.
+    """
+    from prismabib.capture.citation_batch import register_batch
+
+    with _reporting_errors():
+        project = Project.open(slug, root=root)
+        require_command(project, "register-batch")
+        result = register_batch(project, file, reviewer=reviewer, dry_run=dry_run)
+        if dry_run:
+            _echo(
+                f"dry run: would send {result.openalex_dois} DOI(s) and "
+                f"{result.openalex_titles} title(s) to OpenAlex; "
+                f"{len(result.refused)} row(s) refused before any lookup; nothing written"
+            )
+            return
+        _echo(
+            f"registered {len(result.registered)}, refused {len(result.refused)} "
+            f"(Semantic Scholar requests {result.semantic_scholar_requests})"
+        )
+        _echo(f"refused rows: {result.refused_path}")
+        _echo(f"Run `prismabib build {slug} --rebuild` to fold the registrations into the flow.")
+
+
+@app.command("s2capture")
+def s2capture(
+    slug: Annotated[str, typer.Argument(help="Project slug.")],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print what would be sent; send nothing.")
+    ] = False,
+    root: Annotated[Path | None, _ROOT_OPTION] = None,
+) -> None:
+    """Look up in Semantic Scholar the candidates OpenAlex did not resolve (ADR 0050).
+
+    Each response is sealed under raw/semanticscholar/. An optional SEMANTIC_SCHOLAR_API_KEY is
+    read from the environment and never stored.
+    """
+    from prismabib.capture.citation_batch import s2_targets
+    from prismabib.capture.semantic_scholar import (
+        capture_semantic_scholar,
+        plan_semantic_scholar,
+    )
+
+    with _reporting_errors():
+        project = Project.open(slug, root=root)
+        require_command(project, "s2capture")
+        dois, titles = s2_targets(project)
+        if dry_run:
+            plan = plan_semantic_scholar(project, dois=dois, titles=titles)
+            _echo(
+                f"dry run: would send {len(plan)} request(s) to Semantic Scholar; nothing written"
+            )
+            return
+        manifest = capture_semantic_scholar(project, dois=dois, titles=titles)
+        if manifest is None:
+            _echo("nothing to request")
+            return
+        found = sum(1 for r in manifest.requests if r.paper_id is not None)
+        _echo(
+            f"semantic scholar: {len(manifest.requests)} request(s), {found} paper(s) found; "
+            f"sealed under raw/semanticscholar/{manifest.run_id}/"
+        )
+
+
 @app.command()
 def reverse(
     slug: Annotated[str, typer.Argument(help="Project slug.")],
@@ -957,7 +1043,14 @@ def registrations(
         if not active:
             _echo("none")
         for e in active:
-            _echo(f"{e.event_id}  {e.record_id}  {e.doi}  {e.reviewer}  {e.ts.isoformat()}")
+            _echo(
+                f"{e.event_id}  {e.record_id}  {e.doi or '-'}  {e.reviewer}  {e.ts.isoformat()}"
+                + (
+                    f"  citation {e.direction} round {e.round} seed {e.seed_record_id}"
+                    if e.route == "citation_search"
+                    else ""
+                )
+            )
 
 
 @app.command()
@@ -1315,6 +1408,10 @@ def _print_flow(
     row(f"records identified ({source})", f"{counts.identified:,}")
     if counts.registered:  # a separate line, never added into `identified` (ADR 0033)
         row("registered by a reviewer (other methods)", f"{counts.registered:,}")
+        # ADR 0050: the citation-search part, split by direction, only when there is one.
+        if counts.registered_citation_backward or counts.registered_citation_forward:
+            row("  citation searching, backward", f"{counts.registered_citation_backward:,}")
+            row("  citation searching, forward", f"{counts.registered_citation_forward:,}")
     _echo()
     # PRISMA 2020 puts these before screening, not inside it: they are records
     # that never reached a screening decision at all. Rendered even when zero,

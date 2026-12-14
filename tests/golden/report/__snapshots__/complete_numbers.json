@@ -23,6 +23,8 @@
   "flow.identified": 8,
   "flow.included": 0,
   "flow.registered": 1,
+  "flow.registered_citation_backward": 0,
+  "flow.registered_citation_forward": 0,
   "flow.removed_other_reasons": 0,
   "flow.retrieved_fulltext": 0,
   "flow.unsure_forwarded_title_abstract": 0,
