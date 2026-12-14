@@ -224,6 +224,32 @@ These records differ from Scopus records, and a review that registers any must s
   with `registrations.jsonl`, its sidecar (both tracked in git) and the referenced Layer 0
   OpenAlex payloads, which are not committed and stay in the local archive.
 
+### Citation-search registrations
+
+Registrations on the `citation_search` route
+([ADR 0050](../architecture/adr/0050-citation-search-registrations.md)) differ from the manual
+ones above:
+
+- **The subject-area, document-type and conference-whitelist limits above apply to manual
+  registrations only.** A citation-search record is tested against the year window and the
+  language only, and preprints, dissertations and reports are accepted (classification map
+  version 2). A citation-search record is therefore not filtered the way a database record is.
+- **A paper with no DOI** can be registered on a title-and-year match, so a wrong match is
+  possible. A near match is never registered by the batch.
+- **Semantic Scholar metadata.** A paper OpenAlex does not hold can be registered from a sealed
+  Semantic Scholar response. Its document type comes from a fixed table (`s2-1`) that maps
+  `Review`, `Conference` and `JournalArticle`, and makes a paper with only an arXiv id a
+  preprint; any other paper is refused. It has no subject area, no language and no
+  affiliations, and its authors are stored values labelled `semantic_scholar`. Duplicates are
+  found by DOI and by arXiv id, and by title and year.
+- **A duplicate of a Scopus record that the subject-area filter excluded** can be registered,
+  and the Scopus record does not supersede it. Both are in `S_raw`; the Scopus copy counts in
+  `excluded_automated` and the registration counts in `registered`. The event names the Scopus
+  record in `scopus_excluded_duplicate`, so the pair can be reported.
+- **Selection depends on the seeds.** Citation searching follows the records the reviewers
+  chose as seeds, up to three rounds. The `seed_record_id` and `round` of each registration are
+  exported in `exports/records.csv`, so the chain can be reported.
+
 ## No cross-database deduplication
 
 **Current state.** prismabib **reports** duplicates and never removes them.

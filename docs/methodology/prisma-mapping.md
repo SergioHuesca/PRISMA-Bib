@@ -367,6 +367,31 @@ orphans with outcome `supersession`, which the methods text lists (ADR 0033, sec
 stays closed, because `identified` counts the OpenAlex work and `registered` no longer counts the
 registration.
 
+### Citation-search registrations
+
+Registrations made by citation searching ([ADR 0050](../architecture/adr/0050-citation-search-registrations.md))
+are part of `registered`. `FlowCounts` splits them out in two fields that come right after
+`registered`:
+
+| Field | What it counts | `numbers.json` key |
+| --- | --- | --- |
+| `registered_citation_backward` | Active registrations on route `citation_search` with direction `backward` | `flow.registered_citation_backward` |
+| `registered_citation_forward` | Active registrations on route `citation_search` with direction `forward` | `flow.registered_citation_forward` |
+
+Both are parts of `registered`, not additions to it, so equation 1 is unchanged. Their sum may
+not exceed `registered`, and `FlowCounts` refuses one that does. Neither field has a default, so
+every caller states both. When either is above zero, the diagram's "other methods" box reads
+"citation searching, backward (n = B)" and "citation searching, forward (n = F)", and the
+manual Google Scholar registrations, if any, get their own line. A project with no
+citation-search registration draws the box as before, and its `numbers.json` holds both keys
+at 0.
+
+A citation-search record is tested against the year window and the language only: the
+subject-area, document-type and conference-whitelist tests do not apply to it, and it is never
+counted in `excluded_automated`. A citation-search record outside the year window is left out of
+`A` without being counted, so equation 5 does not close for that project; `register-batch`
+refuses such rows before registering them (ADR 0050, Decision 7).
+
 ### When equation 1 does not close
 
 This is the list to work through when a diagram will not add up. It is not closed — a cause

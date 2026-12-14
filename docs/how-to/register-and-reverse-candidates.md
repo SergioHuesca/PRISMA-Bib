@@ -263,6 +263,81 @@ call the same two writers. They take the same inputs the view derives for you, w
 candidate identifier, the response path and the reason. They have no candidate table, no
 impact warning and no confirmation text. Use them for scripts and continuous integration.
 
+## Register a citation-search file in one batch
+
+Citation searching (PRISMA 2020 item 7, "other methods") finds papers by following the
+references of an included record (backward) or the papers that cite it (forward). These
+registrations take the `citation_search` route, and the flow diagram counts them apart from
+the manual Google Scholar registrations above. The rules are in
+[ADR 0050](../architecture/adr/0050-citation-search-registrations.md).
+
+`prismabib register-batch` takes the candidate file your citation search produced, already
+deduplicated, and registers every row it can. It is available in sources modes
+`scopus+openalex` and `openalex`.
+
+**The candidate file** is a CSV with a header row. These columns are required:
+
+| Column | Meaning |
+|---|---|
+| `title` | The paper's title, as found. |
+| `year` | Its publication year. |
+| `seed_record_id` | The `record_id` of the record whose references or citations led to it. |
+| `direction` | `backward` (the seed cites it) or `forward` (it cites the seed). |
+| `round` | `1` when the seed is a record from the database search; `2` or `3` when the seed is itself a citation-search registration. |
+
+`doi` and `language` are optional. A row with a DOI is looked up by DOI; a row without one is
+looked up by title and year.
+
+Check what the batch would send first. A dry run writes nothing and sends nothing:
+
+```bash
+uv run prismabib register-batch my-review --file citation-candidates.csv \
+  --reviewer "A. Reviewer" --dry-run
+```
+
+Then run it:
+
+```bash
+uv run prismabib register-batch my-review --file citation-candidates.csv --reviewer "A. Reviewer"
+uv run prismabib build my-review --rebuild
+uv run prismabib flow my-review
+```
+
+Each row goes through these steps, in order:
+
+1. **Criteria checks.** A year outside the criteria's temporal window, or a language not listed
+   in `criteria.yaml`, is refused before any lookup.
+2. **Paste.** The row is added to `decisions/candidates.jsonl`, as a pasted candidate.
+3. **OpenAlex.** The candidate is looked up in OpenAlex, and the response is sealed under
+   `raw/openalex/`.
+4. **Semantic Scholar fallback.** A candidate OpenAlex does not resolve is looked up in the
+   Semantic Scholar Graph API, and the response is sealed under `raw/semanticscholar/`. An
+   optional `SEMANTIC_SCHOLAR_API_KEY` in the environment or `.env` raises the rate limit;
+   it is sent as a header and never stored.
+5. **Register.** The paper is registered through the same writer as `prismabib register`, as one
+   event in `decisions/registrations.jsonl`, with its route, direction, seed and round.
+
+Rows that are not registered go to `<file>.refused.csv` (here
+`citation-candidates.csv.refused.csv`): the original columns plus a `reason` column. A row lands
+there when it fails a criteria check, when neither source holds exactly one match, when it
+duplicates a record or an active registration, or when the writer refuses it. A near match is
+never registered by the batch: its reason says to confirm it in the registration view above.
+
+What differs from a manual registration:
+
+- **Document types.** Preprints, dissertations and reports are accepted, through classification
+  map version 2. Manual registrations keep map version 1.
+- **No DOI needed.** A paper with no DOI can be registered when it matches on title and year.
+- **Filters.** A citation-search record is not tested against the subject-area, document-type
+  or conference-whitelist restrictions. The year window and the language still apply.
+- **A duplicate of a Scopus record excluded only by subject area** can be registered. The event
+  records the Scopus record in `scopus_excluded_duplicate`, and that Scopus record does not
+  supersede the registration.
+
+`prismabib s2capture <slug>` runs only the Semantic Scholar step, for every pasted candidate
+that no sealed OpenAlex response resolves. Use it to look a candidate up again before you
+register it in the view. It also takes `--dry-run`.
+
 ## Accessibility
 
 The project checks the following, automatically. It is not a conformance claim.
