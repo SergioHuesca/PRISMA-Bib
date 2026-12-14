@@ -40,9 +40,9 @@ from prismabib.capture.registrations import (
     register_candidate,
     registration_log,
 )
-from prismabib.capture.semantic_scholar import capture_semantic_scholar
+from prismabib.capture.semantic_scholar import capture_semantic_scholar, sealed_manifests
 from prismabib.config import Settings
-from prismabib.errors import LogError, ValidationError
+from prismabib.errors import LogError, UpstreamError, ValidationError
 from prismabib.openalex_map import (
     MAP_SHA256,
     MAP_V1_SHA256,
@@ -489,25 +489,24 @@ def test_citation_registration__duplicate_of_a_subject_area_exclusion__registers
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("title", "year", "doi", "holder"),
+    ("title", "year", "doi", "message"),
     [
-        ("A Synthetic Book Chapter", 2019, "10.9999/synthetic.reg.three", IN_A),
-        ("An Old Synthetic Article", 1990, "10.9999/synthetic.old", YEAR_OUT),
-        ("A Synthetic Letter", 2020, "10.9999/synthetic.letter", LETTER),
+        ("A Synthetic Book Chapter", 2019, "10.9999/synthetic.reg.three",
+         f"already a Scopus record \\({IN_A}\\)"),
+        # The year test refuses it before the duplicate test can (the resolved year is 1990).
+        ("An Old Synthetic Article", 1990, "10.9999/synthetic.old",
+         "resolved paper's year 1990 is outside"),
+        ("A Synthetic Letter", 2020, "10.9999/synthetic.letter",
+         f"already a Scopus record \\({LETTER}\\)"),
     ],
     ids=["in-A", "excluded-by-year", "excluded-by-doc-type"],
-)
+)  # fmt: skip
 def test_citation_registration__duplicate_of_any_other_scopus_record__is_refused(
-    env: Env, title: str, year: int, doi: str, holder: str
+    env: Env, title: str, year: int, doi: str, message: str
 ) -> None:
     cid = env.candidate(title, year, doi)
 
-    _refused(
-        env,
-        RegistrationRefusal,
-        f"already a Scopus record \\({holder}\\)",
-        lambda: env.register(cid, citation=_back()),
-    )
+    _refused(env, RegistrationRefusal, message, lambda: env.register(cid, citation=_back()))
 
 
 @pytest.mark.integration
@@ -1024,3 +1023,166 @@ def test_register_batch__missing_column__refuses_the_whole_file(env: Env, tmp_pa
         ValidationError, match="lacks the column\\(s\\) seed_record_id, direction, round"
     ):
         register_batch(env.project, path, reviewer="sh")
+
+
+# -- review fixes: resolved year, round chain, two subject-only duplicates, upstream failures ----
+
+
+@pytest.mark.integration
+def test_citation_registration__resolved_year_outside_the_window__is_refused(env: Env) -> None:
+    # The pasted year is inside the window; the work the DOI resolves to is from 1990.
+    cid = env.candidate("An Old Synthetic Article", 2021, "10.9999/synthetic.old")
+
+    _refused(
+        env,
+        RegistrationRefusal,
+        "resolved paper's year 1990 is outside the temporal window",
+        lambda: env.register(cid, citation=_back()),
+    )
+
+
+@pytest.mark.integration
+def test_citation_registration__round_1_from_a_citation_seed__is_refused(env: Env) -> None:
+    first = env.register(
+        env.candidate("A Synthetic Thesis", 2021, "10.9999/synthetic.thesis"), citation=_back()
+    )
+    _build(env)
+    _include(env.project, first.record_id)
+    cid = env.candidate("A Synthetic Report", 2021, "10.9999/synthetic.report")
+
+    _refused(
+        env,
+        RegistrationRefusal,
+        "is a round 1 citation-search registration, so a paper found from it is round 2",
+        lambda: env.register(cid, citation=_fwd(seed=first.record_id, round_=1)),
+    )
+
+
+@pytest.mark.integration
+def test_citation_registration__round_3_from_a_round_1_seed__is_refused(env: Env) -> None:
+    first = env.register(
+        env.candidate("A Synthetic Thesis", 2021, "10.9999/synthetic.thesis"), citation=_back()
+    )
+    _build(env)
+    _include(env.project, first.record_id)
+    cid = env.candidate("A Synthetic Report", 2021, "10.9999/synthetic.report")
+
+    _refused(
+        env,
+        RegistrationRefusal,
+        "round 3 needs a seed that citation search registered in round 2",
+        lambda: env.register(cid, citation=_fwd(seed=first.record_id, round_=3)),
+    )
+
+
+@pytest.mark.integration
+def test_citation_registration__two_subject_only_duplicates__is_refused(env: Env) -> None:
+    twin = make_entry(
+        eid="2-s2.0-700000000006",
+        title="A Synthetic Conference Paper",
+        cover_date="2020-06-01",
+        doi="10.9999/synthetic.reg.two",
+        subtype_description="Conference Paper",
+    )
+    twin["subject-area"] = [{"@code": "3312"}]
+    write_sealed_run(
+        env.project.raw_dir,
+        "20250102T000000Z-22222222",
+        [twin],
+        started_at=datetime(2025, 1, 2, tzinfo=UTC),
+    )
+    _build(env)
+    _include(env.project, SEED)
+    cid = env.candidate("A Synthetic Conference Paper", 2020, "10.9999/synthetic.reg.two")
+
+    _refused(
+        env,
+        RegistrationRefusal,
+        "already a Scopus record",
+        lambda: env.register(cid, citation=_back()),
+    )
+
+
+def _always(status: int) -> httpx.MockTransport:
+    return httpx.MockTransport(lambda _request: httpx.Response(status, json={}))
+
+
+@pytest.mark.integration
+def test_register_batch__semantic_scholar_down__openalex_rows_register_and_fallback_rows_refused(
+    env: Env, tmp_path: Path
+) -> None:
+    rows = _five_rows()[:3]  # thesis and preprint from OpenAlex, the third needs the fallback
+    path = _write_batch(tmp_path / "chased.csv", rows)
+
+    result = register_batch(
+        env.project,
+        path,
+        reviewer="sh",
+        settings=Settings(),
+        openalex_transport=httpx.MockTransport(_openalex_holds_nothing),
+        s2_transport=_always(503),
+        sleep=lambda _s: None,
+        now=lambda: NOW,
+        new_id=_ids(),
+    )
+
+    assert len(result.registered) == 2
+    with (tmp_path / "chased.csv.refused.csv").open(encoding="utf-8") as handle:
+        refused = list(csv.DictReader(handle))
+    assert [r["title"] for r in refused] == ["A Workshop Paper Only Semantic Scholar Holds"]
+    assert refused[0]["reason"].startswith("Semantic Scholar lookup failed: ")
+    assert "HTTP 503" in refused[0]["reason"]
+
+
+@pytest.mark.integration
+def test_register_batch__doi_conflicting_with_an_earlier_paste__is_refused(
+    env: Env, tmp_path: Path
+) -> None:
+    env.candidate("A Synthetic Thesis", 2021, "10.9999/synthetic.thesis")
+    row = {**_five_rows()[0], "doi": "10.9999/synthetic.report"}
+    path = _write_batch(tmp_path / "chased.csv", [row])
+
+    result = register_batch(
+        env.project,
+        path,
+        reviewer="sh",
+        settings=Settings(),
+        openalex_transport=httpx.MockTransport(_openalex_holds_nothing),
+        s2_transport=httpx.MockTransport(_no_network),
+        sleep=lambda _s: None,
+        now=lambda: NOW,
+        new_id=_ids(),
+    )
+
+    assert result.registered == []
+    assert [reason for _row, reason in result.refused] == [
+        "DOI conflict: the candidate was pasted before with a different DOI"
+    ]
+
+
+@pytest.mark.integration
+def test_s2_capture__network_error__is_retried_then_refused_as_upstream(env: Env) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise httpx.ConnectTimeout("timed out", request=request)
+
+    with pytest.raises(UpstreamError, match="a network error \\(ConnectTimeout\\)"):
+        capture_semantic_scholar(
+            env.project,
+            dois=["10.48550/arxiv.2302.00002"],
+            settings=Settings(),
+            transport=httpx.MockTransport(handler),
+            sleep=lambda _s: None,
+        )
+    assert len(calls) == 5  # one try and four retries
+
+
+@pytest.mark.integration
+def test_s2_sealed_manifests__unreadable_manifest__is_skipped(env: Env) -> None:
+    run = env.project.raw_dir / SEMANTIC_SCHOLAR_DIRNAME / "20260101T000000Z-bad"
+    run.mkdir(parents=True)
+    (run / "manifest.json").write_text("{not json", encoding="utf-8")
+
+    assert sealed_manifests(env.project.raw_dir / SEMANTIC_SCHOLAR_DIRNAME) == []

@@ -811,15 +811,16 @@ def _scopus_duplicate(project: Project, derived: DerivedRegistration) -> str | N
 
 
 def _subject_area_only(project: Project, duplicates: Sequence[str]) -> str | None:
-    """The Scopus record a citation-search registration may duplicate (ADR 0050 Decision 5).
+    """The Scopus record a citation-search registration may duplicate (ADR 0050 Decision 6).
 
-    Only when every Layer 1 row holding the paper is a ``records`` row that the automated set
-    excluded under ``subject_area``; then the first of them, else ``None``.
+    Only when exactly one Layer 1 row holds the paper and the automated set excluded it under
+    ``subject_area``; else ``None``. With two such rows the loader could exempt only the one
+    the event names and would supersede the registration by the other, so that is refused.
     """
     from prismabib.prisma.engine import automated_exclusion_reasons
 
     reasons = automated_exclusion_reasons(project)
-    if duplicates and all(reasons.get(d) == "subject_area" for d in duplicates):
+    if len(duplicates) == 1 and reasons.get(duplicates[0]) == "subject_area":
         return duplicates[0]
     return None
 
@@ -877,7 +878,11 @@ def _check_citation(
     citation: CitationContext,
     events: Sequence[RegisterEvent | ReverseEvent | SupersedeEvent],
 ) -> None:
-    """Refuse a direction, round or seed the route does not allow (ADR 0050 Decision 3)."""
+    """Refuse a direction, round or seed the route does not allow (ADR 0050 Decision 4).
+
+    Round 1 takes a seed that is not itself a citation-search registration; a round above 1
+    takes a seed that is, registered in the round before it.
+    """
     if citation.direction not in DIRECTIONS:
         raise RegistrationRefusal(
             f"direction {citation.direction!r} is not one of {', '.join(DIRECTIONS)}"
@@ -885,13 +890,19 @@ def _check_citation(
     if not 1 <= citation.round <= MAX_ROUND:
         raise RegistrationRefusal(f"round {citation.round} is not 1 to {MAX_ROUND}")
     seed = citation.seed_record_id
-    if citation.round > 1:
-        seeds = {e.record_id for e in active_registrations(events) if e.route == "citation_search"}
-        if seed not in seeds:
-            raise RegistrationRefusal(
-                f"round {citation.round} needs a seed that citation search registered and that "
-                f"was then included; {seed!r} is not one"
-            )
+    seed_rounds = {
+        e.record_id: e.round for e in active_registrations(events) if e.route == "citation_search"
+    }
+    if citation.round == 1 and seed in seed_rounds:
+        raise RegistrationRefusal(
+            f"seed {seed!r} is a round {seed_rounds[seed]} citation-search registration, so a "
+            f"paper found from it is round {(seed_rounds[seed] or 0) + 1}, not round 1"
+        )
+    if citation.round > 1 and seed_rounds.get(seed) != citation.round - 1:
+        raise RegistrationRefusal(
+            f"round {citation.round} needs a seed that citation search registered in round "
+            f"{citation.round - 1} and that was then included; {seed!r} is not one"
+        )
     from prismabib.prisma.engine import corpus
 
     if seed not in corpus(project):
@@ -954,6 +965,8 @@ def register_candidate(
         _check_citation(project, citation, load_registration_events(project.registrations_path))
 
     sha256, derived = _resolve(project, candidate, payload_file, match_rule, route, from_s2)
+    if citation is not None:
+        _check_year_window(project, derived.year)
     excluded_duplicate = _refuse_duplicates(project, derived, citation)
     event_id = new_id()
     event = RegisterEvent(
@@ -979,6 +992,19 @@ def register_candidate(
         RegistrationRecord(event), _no_active_registration(project, candidate_id, derived)
     )
     return event
+
+
+def _check_year_window(project: Project, year: int) -> None:
+    """Refuse a citation-search paper whose resolved year is outside the window (ADR 0050 D7).
+
+    The automated set would leave it out of A without counting it, so equation 5 would fail.
+    """
+    window = project.criteria.temporal
+    if not window.year_start <= year <= window.year_end:
+        raise RegistrationRefusal(
+            f"the resolved paper's year {year} is outside the temporal window "
+            f"{window.year_start}-{window.year_end} of criteria.yaml"
+        )
 
 
 def _check_register_inputs(

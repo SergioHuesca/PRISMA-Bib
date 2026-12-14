@@ -148,7 +148,7 @@ class _RecordAttributes:
 
 
 #: The registration route whose records skip the subject-area, document-type and
-#: conference-whitelist tests (ADR 0050 Decision 6).
+#: conference-whitelist tests (ADR 0050 Decision 7).
 CITATION_ROUTE: Final = "citation_search"
 
 
@@ -544,8 +544,8 @@ def _compute_a_and_l(
         elif attributes[record_id].route != CITATION_ROUTE:
             excluded_by_reason[reason] += 1
         # A citation-search record that fails the year test is left out of A and is never
-        # counted (ADR 0050 Decision 6): `register-batch` refuses it before registration, so it
-        # can only come from a changed criteria file, and equation 1 then fails loudly.
+        # counted (ADR 0050 Decision 7): the writer refuses it at registration, so it can only
+        # come from a changed criteria file, and equation 5 then fails loudly.
     automated = frozenset(passing)
     language = frozenset(
         record_id
@@ -578,7 +578,7 @@ def automated_exclusion_reasons(project: Project) -> dict[str, str]:
     """Every record the automated set removes, with the reason it is filed under (ADR 0016).
 
     Read under the project's current criteria and Layer 1 as last built. A citation-search
-    record is never in the result (ADR 0050 Decision 6).
+    record is never in the result (ADR 0050 Decision 7).
 
     Raises:
         ConfigError: If ``criteria.yaml`` fails to parse.

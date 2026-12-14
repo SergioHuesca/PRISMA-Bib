@@ -156,16 +156,21 @@ def held(s2_dir: Path) -> set[str | tuple[str, int]]:
 
 
 def sealed_manifests(s2_dir: Path) -> list[S2RunManifest]:
-    """Every sealed run's manifest under ``raw/semanticscholar/``, oldest first."""
+    """Every sealed run's readable manifest under ``raw/semanticscholar/``, oldest first.
+
+    A manifest that does not parse is skipped, as an unreadable OpenAlex manifest is: its
+    responses cannot back a registration, and a later capture asks again.
+    """
     if not s2_dir.is_dir():
         return []
-    return [
-        S2RunManifest.model_validate_json(
-            (run_dir / RUN_MANIFEST_FILENAME).read_text(encoding="utf-8")
-        )
-        for run_dir in sorted(s2_dir.iterdir())
-        if run_dir.is_dir() and is_sealed(run_dir)
-    ]
+    manifests: list[S2RunManifest] = []
+    for run_dir in sorted(p for p in s2_dir.iterdir() if p.is_dir() and is_sealed(p)):
+        try:
+            text = (run_dir / RUN_MANIFEST_FILENAME).read_text(encoding="utf-8")
+            manifests.append(S2RunManifest.model_validate_json(text))
+        except (OSError, ValueError):
+            logger.warning("semantic_scholar.manifest_unreadable", run=run_dir.name)
+    return manifests
 
 
 @dataclass(frozen=True)
@@ -296,18 +301,25 @@ def capture_semantic_scholar(
 def _send(
     http: httpx.Client, url: str, params: dict[str, str], sleep: Callable[[float], None]
 ) -> httpx.Response:
-    """One request, retried on 429 and 5xx; a stored status is returned as it came."""
+    """One request, retried on 429, 5xx and network errors; a stored status is returned as is."""
+    problem = "no answer"
     for attempt in range(MAX_RETRIES + 1):
-        response = http.get(url, params=params)
-        if response.status_code in _STORED_STATUSES:
-            return response
-        if response.status_code not in _RETRYABLE or attempt == MAX_RETRIES:
-            break
-        retry_after = response.headers.get("retry-after", "")
-        sleep(float(retry_after) if retry_after.isdigit() else 2.0 * (attempt + 1))
+        try:
+            response = http.get(url, params=params)
+        except httpx.TransportError as exc:
+            problem, wait = f"a network error ({type(exc).__name__})", ""
+        else:
+            if response.status_code in _STORED_STATUSES:
+                return response
+            if response.status_code not in _RETRYABLE:
+                problem = f"HTTP {response.status_code}"
+                break
+            problem, wait = f"HTTP {response.status_code}", response.headers.get("retry-after", "")
+        if attempt < MAX_RETRIES:
+            sleep(float(wait) if wait.isdigit() else 2.0 * (attempt + 1))
     raise UpstreamError(
-        f"Semantic Scholar answered HTTP {response.status_code} for {url}; the run stays "
-        "unsealed and a later capture starts a new one."
+        f"Semantic Scholar answered {problem} for {url}; the run stays unsealed and a later "
+        "capture starts a new one."
     )
 
 

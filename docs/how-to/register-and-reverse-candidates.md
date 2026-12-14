@@ -320,8 +320,12 @@ Each row goes through these steps, in order:
 Rows that are not registered go to `<file>.refused.csv` (here
 `citation-candidates.csv.refused.csv`): the original columns plus a `reason` column. A row lands
 there when it fails a criteria check, when neither source holds exactly one match, when it
-duplicates a record or an active registration, or when the writer refuses it. A near match is
-never registered by the batch: its reason says to confirm it in the registration view above.
+duplicates a record or an active registration, when its DOI conflicts with one pasted earlier for
+the same title and year, or when the writer refuses it. If the Semantic Scholar lookup fails, the
+rows that needed it go there too, and the rows OpenAlex resolved still register. A near match is
+never registered by the batch: check the row against the source, correct it and run the batch
+again with the corrected row. The registration view above and `prismabib register` write manual
+registrations only, so do not use them for a citation-search paper.
 
 What differs from a manual registration:
 
@@ -330,13 +334,17 @@ What differs from a manual registration:
 - **No DOI needed.** A paper with no DOI can be registered when it matches on title and year.
 - **Filters.** A citation-search record is not tested against the subject-area, document-type
   or conference-whitelist restrictions. The year window and the language still apply.
-- **A duplicate of a Scopus record excluded only by subject area** can be registered. The event
-  records the Scopus record in `scopus_excluded_duplicate`, and that Scopus record does not
-  supersede the registration.
+- **A duplicate of a Scopus record excluded only by subject area** can be registered when that
+  record is the only one that holds the paper. The event records the Scopus record in
+  `scopus_excluded_duplicate`, and that Scopus record does not supersede the registration.
+- **The resolved year is checked.** The writer refuses a paper whose year in the OpenAlex or
+  Semantic Scholar response is outside the year window, even when the row's year is inside it.
+- **Rounds form a chain.** A round 1 seed is a record that is not itself a citation-search
+  registration; a round 2 or 3 seed is a citation-search registration of the round before.
 
 `prismabib s2capture <slug>` runs only the Semantic Scholar step, for every pasted candidate
-that no sealed OpenAlex response resolves. Use it to look a candidate up again before you
-register it in the view. It also takes `--dry-run`.
+that no sealed OpenAlex response resolves, and seals the responses. A later `register-batch`
+reuses them instead of asking again. It also takes `--dry-run`.
 
 ## Accessibility
 

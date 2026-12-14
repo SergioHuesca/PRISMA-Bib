@@ -11,8 +11,8 @@ applies to every row.
 Rows the batch cannot register are never retried silently: they go to ``<file>.refused.csv``
 with the reason. That includes a row whose year is outside the criteria's temporal window or
 whose language is not listed (refused before any lookup), a row neither source resolves, a
-duplicate, a refusal of the writer, and a near match, which is left for the registration view
-(ADR 0035) where a reviewer can confirm it.
+duplicate, a refusal of the writer, a DOI that conflicts with an earlier paste, a failed Semantic
+Scholar lookup, and a near match, which the reviewer corrects in the file before running it again.
 """
 
 from __future__ import annotations
@@ -61,7 +61,13 @@ from prismabib.capture.semantic_scholar import (
     sealed_manifests,
 )
 from prismabib.config import Settings
-from prismabib.errors import PrismabibError, ValidationError
+from prismabib.errors import (
+    AuthError,
+    EntitlementError,
+    PrismabibError,
+    UpstreamError,
+    ValidationError,
+)
 from prismabib.project import Project
 from prismabib.sources.openalex import normalise_title, parse_work
 
@@ -217,7 +223,7 @@ def _find(
 
 
 def _near(candidate: CandidateView, responses: Sequence[tuple[str, list[dict[str, Any]]]]) -> bool:
-    """Whether some OpenAlex work is only a near match (left for the registration view)."""
+    """Whether some OpenAlex work is only a near match (the row is refused for correction)."""
     for _file, works in responses:
         for work in works:
             parsed = parse_work(work)
@@ -246,6 +252,33 @@ def plan_batch(
         elif (normalise_title(row.title), row.year) not in already:
             titles.add((normalise_title(row.title), row.year))
     return len(dois), len(titles), refused
+
+
+def _paste(
+    log: CandidateLog,
+    rows: Sequence[BatchRow],
+    reviewer: str,
+    pasted_at: datetime,
+    refused: list[tuple[BatchRow, str]],
+) -> list[BatchRow]:
+    """Paste every row; a row whose DOI conflicts with the stored one is refused, not looked up."""
+    kept: list[BatchRow] = []
+    for row in rows:
+        assert row.year is not None  # checked by _row_problem
+        outcome = log.add(
+            CandidateEvent.from_row(
+                CandidateRow(title=row.title, year=row.year, doi=row.doi),
+                reviewer=reviewer,
+                pasted_at=pasted_at,
+            )
+        )
+        if outcome == "conflict":
+            refused.append(
+                (row, "DOI conflict: the candidate was pasted before with a different DOI")
+            )
+        else:
+            kept.append(row)
+    return kept
 
 
 def register_batch(
@@ -296,16 +329,7 @@ def register_batch(
     pending = [row for row in rows if row.line not in refused_lines]
 
     log = CandidateLog(project.root / "decisions" / "candidates.jsonl")
-    pasted = clock()
-    for row in pending:
-        assert row.year is not None
-        log.add(
-            CandidateEvent.from_row(
-                CandidateRow(title=row.title, year=row.year, doi=row.doi),
-                reviewer=reviewer,
-                pasted_at=pasted,
-            )
-        )
+    pending = _paste(log, pending, reviewer, clock(), result.refused)
     views = {v.event.candidate_id: v for v in log.view()}
 
     def view(row: BatchRow) -> CandidateView:
@@ -333,18 +357,27 @@ def register_batch(
         s2_kwargs: dict[str, Any] = {"settings": resolved, "transport": s2_transport}
         if sleep is not None:
             s2_kwargs["sleep"] = sleep
-        manifest = capture_semantic_scholar(
-            project,
-            dois=[v.doi for v in map(view, fallback) if v.doi is not None],
-            titles=[(v.event.title, v.event.year) for v in map(view, fallback) if v.doi is None],
-            **s2_kwargs,
-        )
-        result.semantic_scholar_requests = len(manifest.requests) if manifest else 0
-        s2 = _s2_responses(project.raw_dir)
-        for row in fallback:
-            file = _find(view(row), s2, matching_s2_papers)
-            if file is not None:
-                found[row.line] = file
+        try:
+            manifest = capture_semantic_scholar(
+                project,
+                dois=[v.doi for v in map(view, fallback) if v.doi is not None],
+                titles=[
+                    (v.event.title, v.event.year) for v in map(view, fallback) if v.doi is None
+                ],
+                **s2_kwargs,
+            )
+        except (UpstreamError, AuthError, EntitlementError) as exc:
+            # The OpenAlex-resolved rows still register; these go to the refused file.
+            failed = f"Semantic Scholar lookup failed: {exc}"
+            result.refused += [(row, failed) for row in fallback]
+            pending = [row for row in pending if row.line in found]
+        else:
+            result.semantic_scholar_requests = len(manifest.requests) if manifest else 0
+            s2 = _s2_responses(project.raw_dir)
+            for row in fallback:
+                file = _find(view(row), s2, matching_s2_papers)
+                if file is not None:
+                    found[row.line] = file
 
     extra: dict[str, Any] = {}
     if now is not None:
@@ -356,7 +389,8 @@ def register_batch(
         file = found.get(row.line)
         if file is None:
             reason = (
-                "near match only: confirm it in the registration view (ADR 0035)"
+                "near match only: check the title, year and DOI of this row against the "
+                "source, correct them and run the batch again with the corrected row"
                 if _near(candidate, openalex)
                 else "unresolved: neither OpenAlex nor Semantic Scholar holds exactly one match"
             )

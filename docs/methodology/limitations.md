@@ -242,7 +242,8 @@ ones above:
   preprint; any other paper is refused. It has no subject area, no language and no
   affiliations, and its authors are stored values labelled `semantic_scholar`. Duplicates are
   found by DOI and by arXiv id, and by title and year.
-- **A duplicate of a Scopus record that the subject-area filter excluded** can be registered,
+- **A duplicate of a Scopus record that the subject-area filter excluded** can be registered
+  when that record is the only one holding the paper,
   and the Scopus record does not supersede it. Both are in `S_raw`; the Scopus copy counts in
   `excluded_automated` and the registration counts in `registered`. The event names the Scopus
   record in `scopus_excluded_duplicate`, so the pair can be reported.
