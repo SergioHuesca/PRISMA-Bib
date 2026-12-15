@@ -5,6 +5,10 @@ hand. It is **not** a record: this module never creates a ``Record`` and has no
 registration path (ADR 0028 resolved item 3 needs a Stage 2 amendment first).
 Matching is exact on normalised title plus year; a near miss is only listed
 for a person to confirm. No fuzzy scoring (ADR 0028 rejected it).
+
+ADR 0051 adds DOI **corrections**: a named reviewer replaces a stored DOI that is wrong, with a
+reason, in a sibling log (``<stem>.corrections<suffix>``). The newest correction sets the
+effective DOI; nothing is ever rewritten.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +32,7 @@ from prismabib.titles import normalise_title
 CURRENT_CANDIDATE_SCHEMA_VERSION = 1
 CURRENT_DOI_ENRICHMENT_SCHEMA_VERSION = 1
 CURRENT_DOI_CONFLICT_SCHEMA_VERSION = 1
+CURRENT_DOI_CORRECTION_SCHEMA_VERSION = 1
 
 _DOI_LIKE = re.compile(r"(10\.|doi:|https?://)", re.IGNORECASE)
 _YEAR = re.compile(r"[0-9]+")
@@ -284,6 +289,64 @@ class DoiConflictEvent(BaseModel):
         return self
 
 
+class DoiCorrectionEvent(BaseModel):
+    """A reviewer corrects the stored DOI of a candidate (Layer 2, ADR 0051).
+
+    ``old_doi`` is the effective DOI the reviewer saw; ``new_doi`` replaces it from now on. The
+    newest correction of a candidate sets its effective DOI. Unique per (candidate, moment).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: int = Field(default_factory=lambda: CURRENT_DOI_CORRECTION_SCHEMA_VERSION)
+    candidate_id: str
+    old_doi: str
+    new_doi: str
+    reviewer: str
+    reason: str
+    corrected_at: datetime
+
+    @property
+    def event_id(self) -> str:
+        """Storage-level uniqueness key: candidate plus the moment of the correction."""
+        return f"{self.candidate_id}:{self.corrected_at.isoformat()}"
+
+    @field_validator("schema_version")
+    @classmethod
+    def _current_version(cls, value: int) -> int:
+        if value != CURRENT_DOI_CORRECTION_SCHEMA_VERSION:
+            raise ValueError(f"unsupported schema_version {value}")
+        return value
+
+    @field_validator("old_doi", "new_doi")
+    @classmethod
+    def _normalised_doi(cls, value: str) -> str:
+        normalised = normalise_doi(value)
+        if normalised is None:
+            raise ValueError("doi must not be blank")
+        return normalised
+
+    @field_validator("reviewer", "reason")
+    @classmethod
+    def _nonempty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("corrected_at")
+    @classmethod
+    def _aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("corrected_at must be timezone-aware")
+        return value
+
+    @model_validator(mode="after")
+    def _actually_differs(self) -> DoiCorrectionEvent:
+        if self.old_doi == self.new_doi:
+            raise ValueError("a correction needs a DOI different from the current one")
+        return self
+
+
 AddResult = Literal["added", "enriched", "already_present", "conflict"]
 
 
@@ -292,7 +355,7 @@ class CandidateView:
     """A candidate with its effective DOI, for the review list."""
 
     event: CandidateEvent
-    doi: str | None  # first of: original DOI, earliest enrichment DOI
+    doi: str | None  # newest correction, else first of: original DOI, earliest enrichment DOI
     conflicting_dois: tuple[str, ...] = ()  # later, different DOIs; never override ``doi``
 
 
@@ -337,6 +400,22 @@ class CandidateLog:
             writer_name="CandidateLog",
             labour="human candidate",
         )
+        self._correction_store: AppendOnlyLog[DoiCorrectionEvent] = AppendOnlyLog(
+            path.with_name(f"{path.stem}.corrections{path.suffix}"),
+            model=DoiCorrectionEvent,
+            current_schema_version=CURRENT_DOI_CORRECTION_SCHEMA_VERSION,
+            event_id=lambda event: event.event_id,
+            noun="doi correction",
+            event_description="candidate DOI correction",
+            recovery_hint="CandidateLog.correct_doi",
+            writer_name="CandidateLog",
+            labour="human candidate",
+        )
+
+    @property
+    def correction_path(self) -> Path:
+        """The DOI-correction JSONL path (ADR 0051)."""
+        return self._correction_store.path
 
     @property
     def conflict_path(self) -> Path:
@@ -365,27 +444,99 @@ class CandidateLog:
         """Every DOI-conflict event, oldest first."""
         return self._conflict_store.load()
 
+    def load_corrections(self) -> list[DoiCorrectionEvent]:
+        """Every DOI-correction event, oldest first (none when the file does not exist)."""
+        if not self._correction_store.path.is_file():
+            return []
+        return self._correction_store.load()
+
     def conflicts(self, candidate_id_: str) -> list[DoiConflictEvent]:
         """Conflicting DOIs pasted for one candidate, oldest first."""
         return [e for e in self._conflict_store.load() if e.candidate_id == candidate_id_]
 
     def view(self) -> list[CandidateView]:
-        """Candidates with effective DOI (original, else first enrichment).
+        """Candidates with effective DOI (newest correction, else original, else first enrichment).
 
-        The first DOI always stands; conflicting DOIs are listed on the view.
+        A paste never replaces a DOI: conflicting DOIs are listed on the view. Only a reviewer's
+        correction (ADR 0051) does.
         """
+        return self._view(self.load_corrections())
+
+    def _view(self, corrections: Sequence[DoiCorrectionEvent]) -> list[CandidateView]:
         enriched: dict[str, str] = {}
         for e in self._doi_store.load():
             enriched.setdefault(e.candidate_id, e.doi)
         conflicting: dict[str, list[str]] = {}
         for ce in self._conflict_store.load():
             conflicting.setdefault(ce.candidate_id, []).append(ce.doi)
+        corrected = {c.candidate_id: c.new_doi for c in corrections}  # file order: newest wins
         return [
             CandidateView(
-                c, c.doi or enriched.get(c.candidate_id), tuple(conflicting.get(c.candidate_id, []))
+                c,
+                corrected.get(c.candidate_id) or c.doi or enriched.get(c.candidate_id),
+                tuple(
+                    d
+                    for d in conflicting.get(c.candidate_id, [])
+                    if d != corrected.get(c.candidate_id)
+                ),
             )
             for c in self._store.load()
         ]
+
+    def correct_doi(
+        self,
+        *,
+        candidate_id_: str,
+        old_doi: str,
+        new_doi: str,
+        reviewer: str,
+        reason: str,
+        corrected_at: datetime,
+        check: Callable[[], None] | None = None,
+    ) -> DoiCorrectionEvent:
+        """Append a DOI correction, or refuse and write nothing (ADR 0051).
+
+        Args:
+            candidate_id_: The candidate.
+            old_doi: The effective DOI the reviewer is correcting; refused when stale.
+            new_doi: The DOI from now on; must differ from ``old_doi``.
+            reviewer: The named reviewer.
+            reason: Why the stored DOI is wrong (free text, required).
+            corrected_at: When (timezone-aware).
+            check: Run under the append lock before the write (the caller's own refusals).
+
+        Raises:
+            ValidationError: For an unknown candidate, a stale ``old_doi``, an unchanged DOI, a
+                blank reviewer or reason, or a naive time.
+        """
+        try:
+            event = DoiCorrectionEvent(
+                candidate_id=candidate_id_,
+                old_doi=old_doi,
+                new_doi=new_doi,
+                reviewer=reviewer,
+                reason=reason,
+                corrected_at=corrected_at,
+            )
+        except ValueError as exc:
+            raise ValidationError(f"the DOI correction is refused: {exc}") from exc
+
+        def guard(existing: Sequence[DoiCorrectionEvent]) -> None:
+            current = next(
+                (v for v in self._view(existing) if v.event.candidate_id == candidate_id_), None
+            )
+            if current is None:
+                raise ValidationError(f"unknown candidate {candidate_id_!r}")
+            if current.doi != event.old_doi:
+                raise ValidationError(
+                    f"the DOI of {candidate_id_!r} is now {current.doi!r}, not {event.old_doi!r}"
+                )
+            if check is not None:
+                check()
+
+        guard(self.load_corrections())  # refuse before the log file is created
+        self._correction_store.append_if(event, guard)  # and again under the lock
+        return event
 
     def effective_doi(self, candidate_id_: str) -> str | None:
         """Effective DOI of one candidate, or ``None`` if it has none (or is unknown)."""
@@ -496,6 +647,7 @@ __all__ = [
     "CandidateRow",
     "CandidateView",
     "DoiConflictEvent",
+    "DoiCorrectionEvent",
     "DoiEnrichmentEvent",
     "candidate_id",
     "near_matches",

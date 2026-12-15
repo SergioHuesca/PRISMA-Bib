@@ -55,14 +55,21 @@ JsonDict = dict[str, Any]
 
 _USER_AGENT: Final = f"prismabib/{__version__} (+https://github.com/SergioHuesca/PRISMA-Bib)"
 # type, primary_location, primary_topic: ADR 0031 note of 2026-10-22, ADR 0032 Decision 2.
-_SELECT: Final = (
+_BASE_SELECT: Final = (
     "id,doi,title,publication_year,abstract_inverted_index,authorships,topics,"
     "type,primary_location,primary_topic"
 )
-#: The select of a works search (ADR 0042 Decision 4): ``_SELECT`` plus ``cited_by_count``. It must
-#: not name a field OpenAlex removed on 2026-11-02 (``sustainable_development_goals_aurora`` now
-#: answers HTTP 400; also ``host_venue``, ``alternate_host_venues``, ``grants``, ``has_ngrams``).
-SEARCH_SELECT: Final = _SELECT + ",cited_by_count"
+#: The select of a DOI or title lookup. ``locations`` and ``type_crossref`` (ADR 0051) feed the
+#: type fallback of a citation-search registration: the arXiv id and source of a work whose
+#: primary location has none, and the Crossref type.
+_SELECT: Final = _BASE_SELECT + ",locations,type_crossref"
+#: The fields the ADR 0051 type fallback reads beyond the ADR 0032 select.
+FALLBACK_SELECT_FIELDS: Final = frozenset({"locations", "type_crossref"})
+#: The select of a works search (ADR 0042 Decision 4): the ADR 0032 select plus
+#: ``cited_by_count`` (unchanged by ADR 0051). It must not name a field OpenAlex removed on
+#: 2026-11-02 (``sustainable_development_goals_aurora`` now answers HTTP 400; also
+#: ``host_venue``, ``alternate_host_venues``, ``grants``, ``has_ngrams``).
+SEARCH_SELECT: Final = _BASE_SELECT + ",cited_by_count"
 #: Results per page of a search; 100 is the documented maximum for cursor paging.
 SEARCH_PAGE_SIZE: Final = 100
 #: The 2026 docs name the page-size parameter ``per_page``. A live probe (2026-11-03) showed both
@@ -728,6 +735,7 @@ class OpenAlexClient:
 
 
 __all__ = [
+    "FALLBACK_SELECT_FIELDS",
     "INVALID_CURSOR_MESSAGE",
     "PAGES_PER_DAY",
     "PAGE_SIZE_PARAM",

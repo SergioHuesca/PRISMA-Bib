@@ -38,6 +38,23 @@ open; this module fixes it)::
 the ``citation_search`` route is classified under it; a manual registration keeps version 1,
 so a manual registration of a preprint is still refused. ``KNOWN_MAPS`` pins the digest of
 each version, so an event naming version 1 keeps loading against the version 1 tables.
+
+**Version 3** (ADR 0051) keeps every version 2 table and adds the closed tables of the type
+fallback, used on the citation route only for a work whose OpenAlex ``type`` is missing or
+unmapped, tried in this order:
+
+* (a) ``S2_TYPE_FALLBACK``: the Semantic Scholar ``publicationTypes`` of the paper with the
+  work's DOI or arXiv id, in order of preference (``Conference`` to ``conference paper``, then
+  ``JournalArticle`` to ``article``). The first listed type the paper carries wins; a paper
+  carrying neither gives no type.
+* (b) ``SOURCE_TYPE_TO_DOC_TYPE_FALLBACK``: the type of the work's source (``primary_location``,
+  else the first of ``locations`` that has a source): ``journal`` to ``article``,
+  ``conference`` to ``conference paper``, and ``repository`` to ``preprint`` only for a work
+  with an arXiv id (``ARXIV_ONLY_SOURCE_TYPES``).
+* (c) ``TYPE_CROSSREF_FALLBACK``: OpenAlex ``type_crossref``: ``proceedings-article`` to
+  ``conference paper``, ``journal-article`` to ``article``.
+
+Version 2 events keep loading against the version 2 tables, with no fallback.
 """
 
 from __future__ import annotations
@@ -45,15 +62,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from prismabib.errors import PrismabibError
 
-#: The latest classification map version (ADR 0050). A ``citation_search`` registration is
+#: The latest classification map version (ADR 0051). A new ``citation_search`` registration is
 #: classified under it.
-MAP_VERSION: Final = "2"
+MAP_VERSION: Final = "3"
 MAP_SHA256: Final = (
+    "6d38bf4f5a09a4d72db0eb3b64d5bd3ab8cd3f0a6a68bdb42b03911fd61ee1e8"  # pragma: allowlist secret
+)
+#: Version 2 (ADR 0050): the citation-route tables without the source-type fallback. Events
+#: written under it keep loading against it.
+CITATION_MAP_V2: Final = "2"
+MAP_V2_SHA256: Final = (
     "7d30a6a197a61971f6c17511e52cbe5d5c8d9bcdc44c092b3bea8ec15797604c"  # pragma: allowlist secret
 )
 #: The version a ``manual_search`` registration is classified under: the ADR 0032 tables.
@@ -63,7 +86,11 @@ MAP_V1_SHA256: Final = (
 )
 #: Every version this code holds, with its pinned digest. A ``register`` event naming any other
 #: pair fails to load (ADR 0032 Decision 3).
-KNOWN_MAPS: Final[Mapping[str, str]] = {MANUAL_MAP_VERSION: MAP_V1_SHA256, MAP_VERSION: MAP_SHA256}
+KNOWN_MAPS: Final[Mapping[str, str]] = {
+    MANUAL_MAP_VERSION: MAP_V1_SHA256,
+    CITATION_MAP_V2: MAP_V2_SHA256,
+    MAP_VERSION: MAP_SHA256,
+}
 
 
 class ClassificationRefusal(PrismabibError):
@@ -374,6 +401,27 @@ _TYPE_ROWS_V2_ADDED: Final[tuple[tuple[str, str], ...]] = (
     ("report", "report"),
 )
 
+#: Version 3 (ADR 0051): the doc type a citation-route work with no usable OpenAlex ``type`` (and
+#: no Semantic Scholar type) takes from ``primary_location.source.type``. Closed: any other
+#: source type is refused.
+_SOURCE_DOC_TYPE_ROWS: Final[tuple[tuple[str, str], ...]] = (
+    ("journal", "article"),
+    ("conference", "conference paper"),
+    ("repository", "preprint"),
+)
+#: The source types of that table that apply only to a work with an arXiv id.
+ARXIV_ONLY_SOURCE_TYPES: Final[tuple[str, ...]] = ("repository",)
+#: Version 3 (ADR 0051), step (a): Semantic Scholar publication types, in order of preference.
+_S2_TYPE_FALLBACK_ROWS: Final[tuple[tuple[str, str], ...]] = (
+    ("Conference", "conference paper"),
+    ("JournalArticle", "article"),
+)
+#: Version 3 (ADR 0051), step (c): OpenAlex ``type_crossref``.
+_TYPE_CROSSREF_ROWS: Final[tuple[tuple[str, str], ...]] = (
+    ("proceedings-article", "conference paper"),
+    ("journal-article", "article"),
+)
+
 _SOURCE_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("journal", "journal"),
     ("conference", "conference"),
@@ -421,9 +469,16 @@ TYPE_TO_DOC_TYPE_V2: Final[Mapping[str, str | None]] = {
 }
 _TYPE_TABLES: Final[Mapping[str, Mapping[str, str | None]]] = {
     MANUAL_MAP_VERSION: TYPE_TO_DOC_TYPE,
+    CITATION_MAP_V2: TYPE_TO_DOC_TYPE_V2,
     MAP_VERSION: TYPE_TO_DOC_TYPE_V2,
 }
 SOURCE_TYPE_TO_VENUE_TYPE: Final[Mapping[str, str]] = dict(_SOURCE_ROWS)
+#: The version 3 type-fallback tables (ADR 0051).
+SOURCE_TYPE_TO_DOC_TYPE_FALLBACK: Final[Mapping[str, str]] = dict(_SOURCE_DOC_TYPE_ROWS)
+S2_TYPE_FALLBACK: Final[Mapping[str, str]] = dict(_S2_TYPE_FALLBACK_ROWS)
+TYPE_CROSSREF_FALLBACK: Final[Mapping[str, str]] = dict(_TYPE_CROSSREF_ROWS)
+#: The versions that hold the source-type fallback (only version 3).
+FALLBACK_MAP_VERSIONS: Final = frozenset({MAP_VERSION})
 
 
 def _known(version: str) -> str:
@@ -437,9 +492,9 @@ def canonical_tables(version: str = MANUAL_MAP_VERSION) -> dict[str, Any]:
     """The three tables of map ``version`` in the canonical shape its digest hashes."""
     _known(version)
     type_rows = dict(_TYPE_ROWS)
-    if version == MAP_VERSION:
+    if version in (CITATION_MAP_V2, MAP_VERSION):
         type_rows.update(_TYPE_ROWS_V2_ADDED)
-    return {
+    tables: dict[str, Any] = {
         "SUBFIELD_TO_ASJC": {
             sid: {"asjc": code, "asjc_name": an, "exact": ex, "name": name}
             for sid, name, code, ex, an in _SUBFIELD_ROWS
@@ -447,6 +502,12 @@ def canonical_tables(version: str = MANUAL_MAP_VERSION) -> dict[str, Any]:
         "TYPE_TO_DOC_TYPE": type_rows,
         "SOURCE_TYPE_TO_VENUE_TYPE": dict(_SOURCE_ROWS),
     }
+    if version in FALLBACK_MAP_VERSIONS:
+        tables["S2_TYPE_FALLBACK"] = [list(row) for row in _S2_TYPE_FALLBACK_ROWS]
+        tables["SOURCE_TYPE_TO_DOC_TYPE_FALLBACK"] = dict(_SOURCE_DOC_TYPE_ROWS)
+        tables["ARXIV_ONLY_SOURCE_TYPES"] = list(ARXIV_ONLY_SOURCE_TYPES)
+        tables["TYPE_CROSSREF_FALLBACK"] = dict(_TYPE_CROSSREF_ROWS)
+    return tables
 
 
 def compute_map_sha256(version: str = MANUAL_MAP_VERSION) -> str:
@@ -479,13 +540,51 @@ def work_type_to_doc_type(work_type: str, *, version: str = MANUAL_MAP_VERSION) 
     """Map an OpenAlex work ``type`` to the engine's ``doc_type`` description.
 
     ``version`` picks the type table: version 1 (a manual registration) refuses ``preprint``,
-    ``dissertation`` and ``report``; version 2 (a citation-search registration) maps them.
+    ``dissertation`` and ``report``; versions 2 and 3 (a citation-search registration) map
+    them.
     """
     _known(version)
     doc_type = _TYPE_TABLES[version].get(work_type)
     if doc_type is None:  # unknown, or one of the refused types of that version
         raise _refuse("type", work_type, version)
     return doc_type
+
+
+def source_type_to_fallback_doc_type(
+    source_type: str | None, *, has_arxiv_id: bool, version: str = MAP_VERSION
+) -> str | None:
+    """The doc type ``primary_location.source.type`` gives a work with no usable ``type``.
+
+    Only map versions that hold the fallback table (version 3, ADR 0051) answer; any other
+    version, a source type outside the table, or ``repository`` without an arXiv id gives
+    ``None``.
+    """
+    _known(version)
+    if version not in FALLBACK_MAP_VERSIONS or not source_type:
+        return None
+    if source_type in ARXIV_ONLY_SOURCE_TYPES and not has_arxiv_id:
+        return None
+    return SOURCE_TYPE_TO_DOC_TYPE_FALLBACK.get(source_type)
+
+
+def s2_types_to_fallback_doc_type(
+    publication_types: Sequence[str], *, version: str = MAP_VERSION
+) -> str | None:
+    """Step (a): the doc type of the first preferred Semantic Scholar type the paper carries."""
+    _known(version)
+    if version not in FALLBACK_MAP_VERSIONS:
+        return None
+    return next((d for t, d in _S2_TYPE_FALLBACK_ROWS if t in publication_types), None)
+
+
+def type_crossref_to_fallback_doc_type(
+    type_crossref: str | None, *, version: str = MAP_VERSION
+) -> str | None:
+    """Step (c): the doc type OpenAlex ``type_crossref`` gives, or ``None``."""
+    _known(version)
+    if version not in FALLBACK_MAP_VERSIONS or not type_crossref:
+        return None
+    return TYPE_CROSSREF_FALLBACK.get(type_crossref)
 
 
 def source_type_to_venue_type(source_type: str | None, *, version: str = MANUAL_MAP_VERSION) -> str:

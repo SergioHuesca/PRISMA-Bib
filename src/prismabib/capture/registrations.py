@@ -19,6 +19,11 @@ response when OpenAlex does not hold the paper, and may duplicate a Scopus recor
 automated set removed by subject area only. A manual registration behaves, and is written, byte
 for byte as before.
 
+ADR 0051 adds a **type fallback** on the citation route: a work OpenAlex holds with a missing or
+unmapped ``type`` takes its doc type from the Semantic Scholar paper with the same DOI or arXiv id
+(a sealed response the event names in ``type_payload_ref``), else from its primary source's type
+(classification map version 3). The event records how the type was obtained in ``type_source``.
+
 This module never imports the screening-decision log class, never writes Layer 0, and never
 touches ``records``.
 """
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -46,6 +52,7 @@ from pydantic import (
 from prismabib.capture.candidates import (
     CandidateLog,
     CandidateView,
+    DoiCorrectionEvent,
     near_matches,
     normalise_doi,
     normalise_title,
@@ -59,17 +66,22 @@ from prismabib.capture.layout import (
 )
 from prismabib.capture.manifest import OpenAlexRequest, OpenAlexRunManifest
 from prismabib.capture.semantic_scholar import read_s2_response
-from prismabib.errors import LogError, PrismabibError
+from prismabib.errors import LogError, PrismabibError, ValidationError
 from prismabib.ids import IdFactory, MonotonicUlidFactory
 from prismabib.log import AppendOnlyLog
 from prismabib.openalex_map import (
+    CITATION_MAP_V2,
+    FALLBACK_MAP_VERSIONS,
     KNOWN_MAPS,
     MANUAL_MAP_VERSION,
     MAP_VERSION,
     ClassificationRefusal,
     map_provenance,
     primary_topic_to_subject_area,
+    s2_types_to_fallback_doc_type,
+    source_type_to_fallback_doc_type,
     source_type_to_venue_type,
+    type_crossref_to_fallback_doc_type,
     work_type_to_doc_type,
 )
 from prismabib.project import Project
@@ -97,6 +109,16 @@ MatchRule = Literal["doi", "title_year", "near_confirmed"]
 Route = Literal["manual_search", "citation_search"]
 Direction = Literal["backward", "forward"]
 Source = Literal["openalex", "semantic_scholar"]
+#: ADR 0051: how a citation-route OpenAlex registration's doc type was obtained.
+TypeSource = Literal[
+    "openalex", "semantic_scholar", "openalex_source_type", "openalex_type_crossref"
+]
+TYPE_SOURCES: Final[tuple[str, ...]] = (
+    "openalex",
+    "semantic_scholar",
+    "openalex_source_type",
+    "openalex_type_crossref",
+)
 ROUTES: Final[tuple[str, ...]] = ("manual_search", "citation_search")
 DIRECTIONS: Final[tuple[str, ...]] = ("backward", "forward")
 #: ADR 0050: citation searching runs at most three rounds.
@@ -200,7 +222,9 @@ class RegisterEvent(_Reviewed):
     The ADR 0050 fields are optional and left out of the written line while unset, so a manual
     registration is written exactly as before: ``route`` (absent means ``manual_search``),
     ``direction``, ``seed_record_id``, ``round``, ``source`` (absent means ``openalex``) and
-    ``scopus_excluded_duplicate``. An event that sets any of them is schema version 2.
+    ``scopus_excluded_duplicate``. An event that sets any of them is schema version 2. ADR 0051
+    adds ``type_source`` (absent means ``openalex``) and ``type_payload_ref`` (the sealed
+    Semantic Scholar response the type was borrowed from), both on ``citation_search`` only.
     """
 
     action: Literal["register"] = "register"
@@ -219,6 +243,8 @@ class RegisterEvent(_Reviewed):
     round: int | None = Field(default=None, exclude_if=_none)
     source: Source = Field(default="openalex", exclude_if=lambda v: v == "openalex")
     scopus_excluded_duplicate: str | None = Field(default=None, exclude_if=_none)
+    type_source: TypeSource = Field(default="openalex", exclude_if=lambda v: v == "openalex")
+    type_payload_ref: PayloadAddress | None = Field(default=None, exclude_if=_none)
 
     @model_validator(mode="after")
     def _route_rules(self) -> RegisterEvent:
@@ -247,6 +273,7 @@ class RegisterEvent(_Reviewed):
                 raise ValueError("a semantic_scholar source is allowed only on citation_search")
             if self.scopus_excluded_duplicate is not None:
                 raise ValueError("scopus_excluded_duplicate is allowed only on citation_search")
+        self._type_rules(citation)
         id_source = (
             "openalex" if self.source_payload_ref.openalex_id is not None else "semantic_scholar"
         )
@@ -258,6 +285,29 @@ class RegisterEvent(_Reviewed):
         if self.schema_version != wanted:
             raise ValueError(f"a {self.route} register event is schema_version {wanted}")
         return self
+
+    def _type_rules(self, citation: bool) -> None:
+        """ADR 0051: ``type_source`` and ``type_payload_ref`` (citation route, OpenAlex source)."""
+        if self.type_source == "openalex" and self.type_payload_ref is None:
+            return
+        if not citation:
+            raise ValueError("type_source and type_payload_ref are allowed only on citation_search")
+        if self.source != "openalex":
+            raise ValueError("a type fallback applies only to a registration from OpenAlex")
+        if self.subject_map_version not in FALLBACK_MAP_VERSIONS:
+            raise ValueError(
+                f"a type fallback needs classification map version {MAP_VERSION}, not "
+                f"{self.subject_map_version}"
+            )
+        borrowed = self.type_source == "semantic_scholar"
+        if borrowed != (self.type_payload_ref is not None):
+            raise ValueError(
+                "type_payload_ref is required with type_source semantic_scholar, and refused "
+                "otherwise"
+            )
+        ref = self.type_payload_ref
+        if ref is not None and ref.semantic_scholar_id is None:
+            raise ValueError("type_payload_ref must name a Semantic Scholar paperId")
 
 
 class ReverseEvent(_Reviewed):
@@ -435,6 +485,8 @@ class DerivedRegistration:
     source: Source = "openalex"
     semantic_scholar_id: str | None = None
     arxiv_id: str | None = None
+    type_source: TypeSource = "openalex"
+    type_paper_id: str | None = None
 
 
 #: The DOI prefix arXiv registers its preprints under (``10.48550/arxiv.<id>``).
@@ -468,11 +520,15 @@ def _require_identity(parsed: OpenAlexWork, route: str) -> tuple[str, int]:
     return parsed.title, parsed.publication_year
 
 
-def _openalex_venue(work: Mapping[str, Any], version: str) -> tuple[str, str]:
-    """``(venue_type, venue_name)`` of the work's primary source (ADR 0032 Decision 5)."""
-    location = work.get("primary_location")
-    source = location.get("source") if isinstance(location, Mapping) else None
-    source = source if isinstance(source, Mapping) else {}
+def _openalex_venue(
+    work: Mapping[str, Any], version: str, *, any_location: bool = False
+) -> tuple[str, str]:
+    """``(venue_type, venue_name)`` of the work's primary source (ADR 0032 Decision 5).
+
+    With ``any_location`` (the citation route under map version 3, ADR 0051) a work whose
+    primary location has no source takes the first of its ``locations`` that has one.
+    """
+    source = _work_source(work, any_location=any_location)
     venue_type = source_type_to_venue_type(source.get("type"), version=version)
     name = source.get("display_name")
     venue_name = name.strip() if isinstance(name, str) else ""
@@ -497,29 +553,181 @@ def _openalex_subject(work: Mapping[str, Any], version: str, route: str) -> str 
         return None
 
 
-def classify_work(work: Mapping[str, Any], *, route: str = "manual_search") -> DerivedRegistration:
+_ARXIV_URL: Final = re.compile(
+    r"arxiv\.org/(?:abs|pdf)/(?P<id>[0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?(?:\.pdf)?/?$", re.IGNORECASE
+)
+
+
+def _locations(work: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """``primary_location`` then every entry of ``locations``, in OpenAlex order."""
+    found: list[Mapping[str, Any]] = []
+    primary = work.get("primary_location")
+    if isinstance(primary, Mapping):
+        found.append(primary)
+    others = work.get("locations")
+    if isinstance(others, list):
+        found += [loc for loc in others if isinstance(loc, Mapping)]
+    return found
+
+
+def work_arxiv_id(work: Mapping[str, Any]) -> str | None:
+    """The arXiv id of an OpenAlex work: from its arXiv DOI, else from any location (ADR 0051).
+
+    A location names an arXiv id when its ``landing_page_url`` or ``pdf_url`` is an
+    ``arxiv.org/abs/<id>`` or ``arxiv.org/pdf/<id>`` address (a version suffix is dropped).
+    """
+    from_doi = arxiv_id_from_doi(parse_work(work).doi or None)
+    if from_doi is not None:
+        return from_doi
+    for location in _locations(work):
+        for key in ("landing_page_url", "pdf_url"):
+            url = location.get(key)
+            match = _ARXIV_URL.search(url) if isinstance(url, str) else None
+            if match:
+                return match["id"].lower()
+    return None
+
+
+def _work_source(work: Mapping[str, Any], *, any_location: bool) -> Mapping[str, Any]:
+    """The work's source: ``primary_location.source``, else (``any_location``) the first of
+    ``locations`` that has one (ADR 0051); ``{}`` when there is none."""
+    locations = _locations(work)
+    primary = work.get("primary_location")
+    candidates = locations if any_location else [primary] if isinstance(primary, Mapping) else []
+    for location in candidates:
+        source = location.get("source")
+        if isinstance(source, Mapping) and source:
+            return source
+    return {}
+
+
+def s2_paper_for_work(
+    doi: str | None, arxiv_id: str | None, papers: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """The one Semantic Scholar paper with the work's DOI or arXiv id, or ``None`` (ADR 0051).
+
+    A paper matches when its ``externalIds.DOI`` equals the work's DOI, or its
+    ``externalIds.ArXiv`` (or the arXiv id its DOI names) equals the work's arXiv id. Two
+    different papers matching is no match.
+    """
+    found: dict[str, Mapping[str, Any]] = {}
+    for paper in papers:
+        external = paper.get("externalIds")
+        external = external if isinstance(external, Mapping) else {}
+        paper_doi = normalise_doi(_text(external.get("DOI")) or None)
+        paper_arxiv = _text(external.get("ArXiv")).lower() or arxiv_id_from_doi(paper_doi)
+        if (doi is not None and paper_doi == doi) or (
+            arxiv_id is not None and paper_arxiv == arxiv_id
+        ):
+            found[_text(paper.get("paperId"))] = paper
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _publication_types(paper: Mapping[str, Any]) -> list[str]:
+    raw = paper.get("publicationTypes")
+    return [t for t in raw if isinstance(t, str)] if isinstance(raw, list) else []
+
+
+def _fallback_doc_type(
+    work: Mapping[str, Any],
+    version: str,
+    type_paper: Mapping[str, Any] | None,
+    refusal: ClassificationRefusal,
+) -> tuple[str, TypeSource, str | None]:
+    """ADR 0051: the doc type of a citation-route work whose OpenAlex ``type`` the map refuses.
+
+    Tries (a) the Semantic Scholar paper's publication types, (b) the OpenAlex source type
+    (primary location, else the first location with a source), then (c) ``type_crossref``.
+    Returns ``(doc_type, type_source, paperId or None)``.
+
+    Raises:
+        ClassificationRefusal: When none applies; the message names every attempt.
+    """
+    if type_paper is not None:
+        types = _publication_types(type_paper)
+        borrowed = s2_types_to_fallback_doc_type(types, version=version)
+        if borrowed is not None:
+            return borrowed, "semantic_scholar", _text(type_paper.get("paperId")) or None
+        s2_attempt = f"Semantic Scholar publicationTypes {types!r} are not in the fallback"
+    else:
+        s2_attempt = "Semantic Scholar holds no paper with the work's DOI or arXiv id"
+    source_type = _work_source(work, any_location=True).get("type")
+    source_type = source_type if isinstance(source_type, str) else None
+    has_arxiv = work_arxiv_id(work) is not None
+    from_source = source_type_to_fallback_doc_type(
+        source_type, has_arxiv_id=has_arxiv, version=version
+    )
+    if from_source is not None:
+        return from_source, "openalex_source_type", None
+    crossref = work.get("type_crossref")
+    crossref = crossref if isinstance(crossref, str) else None
+    from_crossref = type_crossref_to_fallback_doc_type(crossref, version=version)
+    if from_crossref is not None:
+        return from_crossref, "openalex_type_crossref", None
+    raise ClassificationRefusal(
+        f"{refusal}; {s2_attempt}; OpenAlex source type {source_type!r} "
+        f"({'with' if has_arxiv else 'without'} an arXiv id) is not in the source-type "
+        f"fallback; OpenAlex type_crossref {crossref!r} is not in the type_crossref fallback "
+        f"(classification map version {version})"
+    )
+
+
+def type_fallback_needed(work: Mapping[str, Any]) -> bool:
+    """Whether a citation-route work's OpenAlex ``type`` is missing or unmapped under the
+    current map, so its doc type would come from the fallback (ADR 0051)."""
+    try:
+        work_type_to_doc_type(cast(str, work.get("type")), version=MAP_VERSION)
+    except ClassificationRefusal:
+        return True
+    return False
+
+
+def classify_work(
+    work: Mapping[str, Any],
+    *,
+    route: str = "manual_search",
+    version: str | None = None,
+    type_paper: Mapping[str, Any] | None = None,
+) -> DerivedRegistration:
     """Derive every input from one raw OpenAlex work; anything the map cannot cover is a refusal.
 
     Args:
         work: The raw OpenAlex work.
         route: ``manual_search`` (classification map version 1, a DOI required) or
-            ``citation_search`` (version 2; a DOI-less work allowed; a topic the map cannot
+            ``citation_search`` (version 3; a DOI-less work allowed; a topic the map cannot
             place leaves the subject empty, because the route applies no subject test).
+        version: The classification map version to apply; defaults to the route's current one.
+            The loader passes the version the event names, so a version 2 event is derived
+            under version 2 (no type fallback).
+        type_paper: ADR 0051: the Semantic Scholar paper with the work's DOI or arXiv id, whose
+            publication type a citation-route work with no usable OpenAlex ``type`` borrows.
 
     Raises:
         ClassificationRefusal: For a ``type``, source type or subfield outside the map (the
-            message names the input and value exactly as the map does).
+            message names the input and value exactly as the map does). On the citation route
+            under version 3 a refused ``type`` is first passed to the type fallback, and the
+            refusal names all three attempts.
         RegistrationRefusal: For a missing DOI (manual route), title, year or venue name.
     """
-    version = _map_version(route)
+    version = _map_version(route) if version is None else version
     parsed = parse_work(work)
     title, year = _require_identity(parsed, route)
-    # The map refuses any value outside it, a missing type included, naming input and value
-    # (`type None is not in classification map version 1`, ADR 0032 Decision 3).
-    doc_type = work_type_to_doc_type(cast(str, work.get("type")), version=version)
-    venue_type, venue_name = _openalex_venue(work, version)
-    subject = _openalex_subject(work, version, route)
     doi = parsed.doi or None
+    type_source: TypeSource = "openalex"  # the OpenAlex `type` itself
+    type_paper_id: str | None = None
+    try:
+        # The map refuses any value outside it, a missing type included, naming input and value
+        # (`type None is not in classification map version 1`, ADR 0032 Decision 3).
+        doc_type = work_type_to_doc_type(cast(str, work.get("type")), version=version)
+    except ClassificationRefusal as refusal:
+        if route != "citation_search" or version not in FALLBACK_MAP_VERSIONS:
+            raise
+        doc_type, type_source, type_paper_id = _fallback_doc_type(
+            work, version, type_paper, refusal
+        )
+    any_location = route == "citation_search" and version in FALLBACK_MAP_VERSIONS
+    venue_type, venue_name = _openalex_venue(work, version, any_location=any_location)
+    subject = _openalex_subject(work, version, route)
     return DerivedRegistration(
         openalex_id=parsed.openalex_id,
         doi=doi,
@@ -531,6 +739,8 @@ def classify_work(work: Mapping[str, Any], *, route: str = "manual_search") -> D
         venue_name=venue_name,
         subject_code=subject,
         arxiv_id=arxiv_id_from_doi(doi),
+        type_source=type_source,
+        type_paper_id=type_paper_id,
     )
 
 
@@ -651,7 +861,7 @@ def derive_registration(raw_dir: Path, event: RegisterEvent) -> DerivedRegistrat
     if event.source == "semantic_scholar":
         expected = {(s2.S2_MAP_VERSION, s2.S2_MAP_SHA256)}
     elif event.route == "citation_search":
-        expected = {(MAP_VERSION, KNOWN_MAPS[MAP_VERSION])}
+        expected = {(v, KNOWN_MAPS[v]) for v in (CITATION_MAP_V2, MAP_VERSION)}
     else:
         expected = {(MANUAL_MAP_VERSION, KNOWN_MAPS[MANUAL_MAP_VERSION])}
     if pair not in expected:
@@ -667,14 +877,42 @@ def derive_registration(raw_dir: Path, event: RegisterEvent) -> DerivedRegistrat
         derived = classify_s2_paper(paper)
     else:
         sha256, work = _openalex_work(raw_dir, event)
-        derived = classify_work(work, route=event.route)
+        type_paper = _type_paper(raw_dir, event, work)
+        derived = classify_work(
+            work, route=event.route, version=event.subject_map_version, type_paper=type_paper
+        )
     if sha256 != event.source_payload_sha256:
         raise RegistrationRefusal(
             f"{event.source_payload_ref.file!r} no longer matches the registered digest"
         )
     if derived.doi != event.doi:
         raise RegistrationRefusal(f"the stored work's DOI {derived.doi!r} is not {event.doi!r}")
+    if derived.type_source != event.type_source:
+        raise RegistrationRefusal(
+            f"the stored work's doc type comes from {derived.type_source}, but the event "
+            f"records type_source {event.type_source}"
+        )
     return derived
+
+
+def _type_paper(
+    raw_dir: Path, event: RegisterEvent, work: Mapping[str, Any]
+) -> Mapping[str, Any] | None:
+    """The Semantic Scholar paper an event's ``type_payload_ref`` names (ADR 0051), or ``None``."""
+    ref = event.type_payload_ref
+    if ref is None:
+        return None
+    try:
+        response = read_s2_response(raw_dir, ref.file)
+    except PrismabibError as exc:
+        raise RegistrationRefusal(str(exc)) from exc
+    paper = s2_paper_for_work(parse_work(work).doi or None, work_arxiv_id(work), response.papers)
+    if paper is None or paper.get("paperId") != ref.semantic_scholar_id:
+        raise RegistrationRefusal(
+            f"{ref.file!r} holds no paper {ref.semantic_scholar_id!r} with the work's DOI or "
+            "arXiv id"
+        )
+    return paper
 
 
 @dataclass(frozen=True)
@@ -922,6 +1160,7 @@ def register_candidate(
     source_level: int = 4,
     confirmed_near: bool = False,
     citation: CitationContext | None = None,
+    type_payload_file: str | None = None,
     now: Callable[[], datetime] = _utc_now,
     new_id: IdFactory = _default_ids,
 ) -> RegisterEvent:
@@ -939,6 +1178,11 @@ def register_candidate(
         confirmed_near: The reviewer's confirmation; ``near_confirmed`` is refused without it.
         citation: ``None`` for the ``manual_search`` route (ADR 0029); the direction, seed and
             round for the ``citation_search`` route (ADR 0050).
+        type_payload_file: ADR 0051, citation route and OpenAlex payload only: a sealed
+            Semantic Scholar response (``semanticscholar/<run>/response-NNNN.jsonl``) holding
+            the paper with the work's DOI or arXiv id. Its publication type is used only when
+            the work's OpenAlex ``type`` is missing or unmapped; the event then names it in
+            ``type_payload_ref``.
         now: Clock, injected.
         new_id: ULID source, injected.
 
@@ -961,10 +1205,16 @@ def register_candidate(
         raise RegistrationRefusal(
             "a Semantic Scholar response can back a citation_search registration only (ADR 0050)"
         )
+    if type_payload_file is not None and (citation is None or from_s2):
+        raise RegistrationRefusal(
+            "a type payload applies only to a citation_search registration from OpenAlex (ADR 0051)"
+        )
     if citation is not None:
         _check_citation(project, citation, load_registration_events(project.registrations_path))
 
-    sha256, derived = _resolve(project, candidate, payload_file, match_rule, route, from_s2)
+    sha256, derived = _resolve(
+        project, candidate, payload_file, match_rule, route, from_s2, type_payload_file
+    )
     if citation is not None:
         _check_year_window(project, derived.year)
     excluded_duplicate = _refuse_duplicates(project, derived, citation)
@@ -987,6 +1237,7 @@ def register_candidate(
         doi=derived.doi,
         source=derived.source,
         **_route_fields(route, citation, from_s2, excluded_duplicate),
+        **_type_fields(derived, type_payload_file),
     )
     registration_log(project.registrations_path).append_if(
         RegistrationRecord(event), _no_active_registration(project, candidate_id, derived)
@@ -1071,6 +1322,18 @@ def _route_fields(
     return fields
 
 
+def _type_fields(derived: DerivedRegistration, type_payload_file: str | None) -> dict[str, Any]:
+    """``type_source`` and ``type_payload_ref`` of a new register event (ADR 0051)."""
+    if derived.type_source == "openalex":
+        return {}
+    fields: dict[str, Any] = {"type_source": derived.type_source}
+    if derived.type_source == "semantic_scholar":
+        fields["type_payload_ref"] = PayloadAddress(
+            file=cast(str, type_payload_file), semantic_scholar_id=derived.type_paper_id
+        )
+    return fields
+
+
 def _no_active_registration(
     project: Project, candidate_id: str, derived: DerivedRegistration
 ) -> Callable[[Sequence[RegistrationRecord]], None]:
@@ -1100,6 +1363,7 @@ def _resolve(
     match_rule: str,
     route: str,
     from_s2: bool,
+    type_payload_file: str | None = None,
 ) -> tuple[str, DerivedRegistration]:
     """The response digest and the one work (or paper) in it that satisfies ``match_rule``."""
     if from_s2:
@@ -1118,8 +1382,79 @@ def _resolve(
             f"candidate {candidate.event.candidate_id!r} is unresolved under {match_rule!r}: "
             f"{len(matched)} works in {payload_file!r} satisfy it (exactly one is required)"
         )
-    derived = classify_s2_paper(matched[0]) if from_s2 else classify_work(matched[0], route=route)
-    return sha256, derived
+    if from_s2:
+        return sha256, classify_s2_paper(matched[0])
+    type_paper = None
+    if type_payload_file is not None:
+        try:
+            type_response = read_s2_response(project.raw_dir, type_payload_file)
+        except PrismabibError as exc:
+            raise RegistrationRefusal(str(exc)) from exc
+        work = matched[0]
+        type_paper = s2_paper_for_work(
+            parse_work(work).doi or None, work_arxiv_id(work), type_response.papers
+        )
+    return sha256, classify_work(matched[0], route=route, type_paper=type_paper)
+
+
+def correct_candidate_doi(
+    project: Project,
+    candidates: CandidateLog,
+    *,
+    candidate_id: str,
+    new_doi: str,
+    reviewer: str,
+    reason: str,
+    old_doi: str | None = None,
+    now: Callable[[], datetime] = _utc_now,
+) -> DoiCorrectionEvent:
+    """Correct the stored DOI of a candidate, or refuse and write nothing (ADR 0051).
+
+    Args:
+        project: The project (its registrations are checked).
+        candidates: The candidate log.
+        candidate_id: The candidate.
+        new_doi: The correct DOI.
+        reviewer: The named reviewer.
+        reason: Why the stored DOI is wrong. Required.
+        old_doi: The DOI being corrected; defaults to the candidate's effective DOI now. A
+            stale value (the DOI changed since the reviewer looked) is refused.
+        now: Clock, injected.
+
+    Raises:
+        ValidationError: For an unknown candidate, a candidate with no DOI (enrich it by
+            pasting instead), a stale ``old_doi``, an unchanged DOI, a blank reviewer or reason.
+        RegistrationRefusal: While the candidate has an active registration (reverse it first,
+            ADR 0029).
+    """
+    current = next((v for v in candidates.view() if v.event.candidate_id == candidate_id), None)
+    if current is None:
+        raise ValidationError(f"unknown candidate {candidate_id!r}")
+    if current.doi is None:
+        raise ValidationError(
+            f"candidate {candidate_id!r} has no DOI to correct; paste it with its DOI instead"
+        )
+
+    def no_active_registration() -> None:
+        events = load_registration_events(project.registrations_path)
+        active = next(
+            (a for a in active_registrations(events) if a.candidate_id == candidate_id), None
+        )
+        if active is not None:
+            raise RegistrationRefusal(
+                f"candidate {candidate_id!r} has an active registration ({active.record_id}); "
+                "reverse it first (ADR 0029)"
+            )
+
+    return candidates.correct_doi(
+        candidate_id_=candidate_id,
+        old_doi=old_doi if old_doi is not None else current.doi,
+        new_doi=new_doi,
+        reviewer=reviewer,
+        reason=reason,
+        corrected_at=now(),
+        check=no_active_registration,
+    )
 
 
 def reverse_registration(
@@ -1222,6 +1557,7 @@ __all__ = [
     "REQUIRED_SELECT_FIELDS",
     "REVERSAL_REASONS",
     "ROUTES",
+    "TYPE_SOURCES",
     "CitationContext",
     "ClassificationRefusal",
     "DerivedRegistration",
@@ -1236,6 +1572,7 @@ __all__ = [
     "arxiv_id_from_doi",
     "classify_s2_paper",
     "classify_work",
+    "correct_candidate_doi",
     "derive_registration",
     "load_registration_events",
     "matching_s2_papers",
@@ -1244,5 +1581,8 @@ __all__ = [
     "register_candidate",
     "registration_log",
     "reverse_registration",
+    "s2_paper_for_work",
     "supersede_registration",
+    "type_fallback_needed",
+    "work_arxiv_id",
 ]

@@ -13,6 +13,12 @@ with the reason. That includes a row whose year is outside the criteria's tempor
 whose language is not listed (refused before any lookup), a row neither source resolves, a
 duplicate, a refusal of the writer, a DOI that conflicts with an earlier paste, a failed Semantic
 Scholar lookup, and a near match, which the reviewer corrects in the file before running it again.
+
+ADR 0051: a row OpenAlex resolves to a work whose ``type`` is missing or unmapped goes through
+the type fallback. Its work is asked again with the current select when its body predates
+``locations`` and ``type_crossref``; Semantic Scholar is asked for its DOI and arXiv id in the
+same lookup as the fallback rows, and the response holding its paper is passed to the writer as
+the type payload. A row whose type no step can give is refused with every attempt named.
 """
 
 from __future__ import annotations
@@ -54,6 +60,9 @@ from prismabib.capture.registrations import (
     matching_works,
     read_response,
     register_candidate,
+    s2_paper_for_work,
+    type_fallback_needed,
+    work_arxiv_id,
 )
 from prismabib.capture.semantic_scholar import (
     capture_semantic_scholar,
@@ -69,7 +78,7 @@ from prismabib.errors import (
     ValidationError,
 )
 from prismabib.project import Project
-from prismabib.sources.openalex import normalise_title, parse_work
+from prismabib.sources.openalex import FALLBACK_SELECT_FIELDS, normalise_title, parse_work
 
 #: The columns a candidate file must have; ``doi`` and ``language`` are optional.
 REQUIRED_COLUMNS: Final[tuple[str, ...]] = ("title", "year", "seed_record_id", "direction", "round")
@@ -169,8 +178,13 @@ def _row_problem(row: BatchRow, project: Project) -> str | None:
     return None
 
 
-def _openalex_responses(raw_dir: Path) -> list[tuple[str, list[dict[str, Any]]]]:
-    """Every readable sealed OpenAlex response, newest run first."""
+def _openalex_responses(
+    raw_dir: Path, selects: dict[str, set[str]] | None = None
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Every readable sealed OpenAlex response, newest run first.
+
+    ``selects``, when given, receives each response's select fields by file.
+    """
     root = raw_dir / OPENALEX_DIRNAME
     found: list[tuple[str, list[dict[str, Any]]]] = []
     if not root.is_dir():
@@ -190,6 +204,8 @@ def _openalex_responses(raw_dir: Path) -> list[tuple[str, list[dict[str, Any]]]]
                 found.append((file, read_response(raw_dir, file).works))
             except PrismabibError:
                 continue
+            if selects is not None:
+                selects[file] = set(request.api_view.split(","))
     return found
 
 
@@ -337,40 +353,33 @@ def register_batch(
         return views[candidate_id(row.title, row.year)]
 
     resolved = settings if settings is not None else Settings()
-    capture_openalex(
-        project,
-        caller="cascade",
-        dois=[v.doi for v in map(view, pending) if v.doi is not None],
-        titles=[(v.event.title, v.event.year) for v in map(view, pending) if v.doi is None],
-        settings=resolved,
-        transport=openalex_transport,
-    )
-    openalex = _openalex_responses(project.raw_dir)
-    found: dict[int, str] = {}
-    for row in pending:
-        file = _find(view(row), openalex, matching_works)
-        if file is not None:
-            found[row.line] = file
+    openalex, found = _resolve_openalex(project, pending, view, resolved, openalex_transport)
+    typed = _type_fallback_works(openalex, found, pending, view)
 
     fallback = [row for row in pending if row.line not in found]
-    if fallback:
+    type_payloads: dict[int, str] = {}
+    if fallback or typed:
         s2_kwargs: dict[str, Any] = {"settings": resolved, "transport": s2_transport}
         if sleep is not None:
             s2_kwargs["sleep"] = sleep
+        type_dois = [d for d in (parse_work(w).doi for w in typed.values()) if d]
         try:
             manifest = capture_semantic_scholar(
                 project,
-                dois=[v.doi for v in map(view, fallback) if v.doi is not None],
+                dois=[*(v.doi for v in map(view, fallback) if v.doi is not None), *type_dois],
                 titles=[
                     (v.event.title, v.event.year) for v in map(view, fallback) if v.doi is None
                 ],
+                arxiv_ids=[a for a in map(work_arxiv_id, typed.values()) if a],
                 **s2_kwargs,
             )
         except (UpstreamError, AuthError, EntitlementError) as exc:
-            # The OpenAlex-resolved rows still register; these go to the refused file.
+            # The rows that need nothing from Semantic Scholar still register; these go to the
+            # refused file.
             failed = f"Semantic Scholar lookup failed: {exc}"
-            result.refused += [(row, failed) for row in fallback]
-            pending = [row for row in pending if row.line in found]
+            waiting = {row.line for row in fallback} | set(typed)
+            result.refused += [(row, failed) for row in pending if row.line in waiting]
+            pending = [row for row in pending if row.line not in waiting]
         else:
             result.semantic_scholar_requests = len(manifest.requests) if manifest else 0
             s2 = _s2_responses(project.raw_dir)
@@ -378,6 +387,10 @@ def register_batch(
                 file = _find(view(row), s2, matching_s2_papers)
                 if file is not None:
                     found[row.line] = file
+            for line, work in typed.items():
+                payload = _type_payload(work, s2)
+                if payload is not None:
+                    type_payloads[line] = payload
 
     extra: dict[str, Any] = {}
     if now is not None:
@@ -409,6 +422,7 @@ def register_batch(
                     seed_record_id=row.seed_record_id,
                     round=row.round or 0,
                 ),
+                type_payload_file=type_payloads.get(row.line),
                 **extra,
             )
         except PrismabibError as exc:
@@ -420,6 +434,92 @@ def register_batch(
     result.refused_path = path.with_name(path.name + REFUSED_SUFFIX)
     _write_refused(result.refused_path, header, result.refused)
     return result
+
+
+def _resolve_openalex(
+    project: Project,
+    pending: Sequence[BatchRow],
+    view: Callable[[BatchRow], CandidateView],
+    settings: Settings,
+    transport: httpx.BaseTransport | None,
+) -> tuple[list[tuple[str, list[dict[str, Any]]]], dict[int, str]]:
+    """Look the rows up in OpenAlex; the responses (newest first) and each resolved row's file.
+
+    A row resolved to a work the type fallback needs (ADR 0051) whose body was captured without
+    ``locations`` and ``type_crossref`` is asked again with the current select.
+    """
+
+    def capture(rows: Sequence[BatchRow], *, refresh: bool) -> None:
+        views = [view(row) for row in rows]
+        capture_openalex(
+            project,
+            caller="cascade",
+            dois=[v.doi for v in views if v.doi is not None],
+            titles=[(v.event.title, v.event.year) for v in views if v.doi is None],
+            refresh=refresh,
+            settings=settings,
+            transport=transport,
+        )
+
+    def resolve() -> tuple[list[tuple[str, list[dict[str, Any]]]], dict[int, str], set[int]]:
+        selects: dict[str, set[str]] = {}
+        responses = _openalex_responses(project.raw_dir, selects)
+        files: dict[int, str] = {}
+        stale: set[int] = set()
+        for row in pending:
+            file = _find(view(row), responses, matching_works)
+            if file is None:
+                continue
+            files[row.line] = file
+            work = _work_in(view(row), responses, file)
+            if type_fallback_needed(work) and not selects[file] >= FALLBACK_SELECT_FIELDS:
+                stale.add(row.line)
+        return responses, files, stale
+
+    capture(pending, refresh=False)
+    responses, files, stale = resolve()
+    if stale:
+        capture([row for row in pending if row.line in stale], refresh=True)
+        responses, files, _ = resolve()
+    return responses, files
+
+
+def _work_in(
+    candidate: CandidateView, responses: Sequence[tuple[str, list[dict[str, Any]]]], file: str
+) -> dict[str, Any]:
+    """The one work in ``file`` that satisfies the candidate's rule."""
+    works = next(works for name, works in responses if name == file)
+    return matching_works(candidate, _rule(candidate), works)[0]
+
+
+def _type_fallback_works(
+    responses: Sequence[tuple[str, list[dict[str, Any]]]],
+    found: dict[int, str],
+    pending: Sequence[BatchRow],
+    view: Callable[[BatchRow], CandidateView],
+) -> dict[int, dict[str, Any]]:
+    """The OpenAlex-resolved rows whose work needs the type fallback, by line (ADR 0051)."""
+    typed: dict[int, dict[str, Any]] = {}
+    for row in pending:
+        file = found.get(row.line)
+        if file is None:
+            continue
+        work = _work_in(view(row), responses, file)
+        if type_fallback_needed(work):
+            typed[row.line] = work
+    return typed
+
+
+def _type_payload(
+    work: dict[str, Any], responses: Sequence[tuple[str, list[dict[str, Any]]]]
+) -> str | None:
+    """The newest Semantic Scholar response holding the paper with the work's DOI or arXiv id."""
+    doi = parse_work(work).doi or None
+    arxiv = work_arxiv_id(work)
+    return next(
+        (file for file, papers in responses if s2_paper_for_work(doi, arxiv, papers) is not None),
+        None,
+    )
 
 
 def s2_targets(project: Project) -> tuple[list[str], list[tuple[str, int]]]:

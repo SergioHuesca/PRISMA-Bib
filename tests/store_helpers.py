@@ -101,6 +101,15 @@ def create_schema(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute(SCHEMA_SQL_PATH.read_text(encoding="utf-8"))
 
 
+_REGISTERED_FIELDS = ("abstract", "authors", "affiliations")
+_PROVENANCE_SUFFIXES = ("source", "level", "outcome", "payload_ref")
+#: The columns after ``registered_ts`` that the defaults leave to the schema (ADR 0041, ADR 0050).
+_REGISTERED_OPTIONAL = (
+    "authors_json", "affiliations_json", "keywords_json", "route", "direction", "seed_record_id",
+    "round", "source", "semantic_scholar_id",
+)  # fmt: skip
+
+
 def insert_registered_record(
     connection: duckdb.DuckDBPyConnection, record_id: str = "registered:ev-1", **overrides: Any
 ) -> dict[str, Any]:
@@ -138,10 +147,22 @@ def insert_registered_record(
         # datetime through the session time zone, which would make the row machine-dependent.
         "registered_ts": "2026-10-22 12:00:00",
     }
-    unknown = set(overrides) - set(row)
+    provenance = [f"{f}_{s}" for f in _REGISTERED_FIELDS for s in _PROVENANCE_SUFFIXES]
+    unknown = set(overrides) - set(row) - set(provenance) - set(_REGISTERED_OPTIONAL)
     if unknown:
         raise KeyError(f"not a registered_records column: {sorted(unknown)}")
     row.update(overrides)
+    # ADR 0051: the provenance cells the loader derives from the row's own body, unless given.
+    ref = f"{row['payload_file']}#{row['openalex_id'] or row.get('semantic_scholar_id') or ''}"
+    held = {
+        "abstract": (row["abstract"] is not None, row.get("source", "openalex")),
+        "authors": (row.get("authors_json") is not None, row.get("source", "openalex")),
+        "affiliations": (row.get("affiliations_json") is not None, "openalex"),
+    }
+    for field_name, (present, source) in held.items():
+        cells = (source, 4, "value", ref) if present else ("unavailable", 0, "unavailable", None)
+        for suffix, cell in zip(_PROVENANCE_SUFFIXES, cells, strict=True):
+            row.setdefault(f"{field_name}_{suffix}", cell)
     columns = ", ".join(row)
     connection.execute(
         f"INSERT INTO registered_records ({columns}) VALUES ({', '.join('?' for _ in row)})",

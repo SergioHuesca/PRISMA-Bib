@@ -23,7 +23,11 @@ _PINNED_SHA256 = (
 _PINNED_V2_SHA256 = (
     "7d30a6a197a61971f6c17511e52cbe5d5c8d9bcdc44c092b3bea8ec15797604c"  # pragma: allowlist secret
 )
+_PINNED_V3_SHA256 = (
+    "6d38bf4f5a09a4d72db0eb3b64d5bd3ab8cd3f0a6a68bdb42b03911fd61ee1e8"  # pragma: allowlist secret
+)
 _ADR_0050 = _ADR.with_name("0050-citation-search-registrations.md")
+_ADR_0051 = _ADR.with_name("0051-citation-search-follow-up.md")
 
 
 def _adr_text(start: str, end: str) -> str:
@@ -221,15 +225,20 @@ def test_primary_topic_to_subject_area__unmapped_subfield__is_refused() -> None:
 
 
 @pytest.mark.unit
-def test_map_version__latest_is_2_and_manual_registrations_keep_1() -> None:
-    assert (m.MAP_VERSION, m.MANUAL_MAP_VERSION) == ("2", "1")
-    assert dict(m.KNOWN_MAPS) == {"1": _PINNED_SHA256, "2": _PINNED_V2_SHA256}
+def test_map_version__latest_is_3_and_manual_registrations_keep_1() -> None:
+    assert (m.MAP_VERSION, m.CITATION_MAP_V2, m.MANUAL_MAP_VERSION) == ("3", "2", "1")
+    assert dict(m.KNOWN_MAPS) == {
+        "1": _PINNED_SHA256,
+        "2": _PINNED_V2_SHA256,
+        "3": _PINNED_V3_SHA256,
+    }
 
 
 @pytest.mark.unit
 def test_map_sha256__equals_recomputed_digest_and_pinned_value() -> None:
     assert m.compute_map_sha256() == m.MAP_V1_SHA256 == _PINNED_SHA256
-    assert m.compute_map_sha256("2") == m.MAP_SHA256 == _PINNED_V2_SHA256
+    assert m.compute_map_sha256("2") == m.MAP_V2_SHA256 == _PINNED_V2_SHA256
+    assert m.compute_map_sha256("3") == m.MAP_SHA256 == _PINNED_V3_SHA256
 
 
 @pytest.mark.unit
@@ -245,7 +254,8 @@ def test_map_sha256__canonical_form__sorted_compact_utf8() -> None:
 def test_map_sha256__table_edit__changes_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(m, "_SOURCE_ROWS", (*m._SOURCE_ROWS, ("x", "other")))
     assert m.compute_map_sha256() != m.MAP_V1_SHA256
-    assert m.compute_map_sha256("2") != m.MAP_SHA256
+    assert m.compute_map_sha256("2") != m.MAP_V2_SHA256
+    assert m.compute_map_sha256("3") != m.MAP_SHA256
 
 
 @pytest.mark.unit
@@ -321,7 +331,53 @@ def test_type_table_v2__additions_against_adr_0050__identical() -> None:
 @pytest.mark.unit
 def test_map_provenance__unknown_version__is_refused() -> None:
     assert m.map_provenance("2") == ("2", _PINNED_V2_SHA256)
-    with pytest.raises(m.ClassificationRefusal, match="version '3' is not known"):
-        m.map_provenance("3")
-    with pytest.raises(m.ClassificationRefusal, match="version '3' is not known"):
-        m.work_type_to_doc_type("article", version="3")
+    assert m.map_provenance("3") == ("3", _PINNED_V3_SHA256)
+    with pytest.raises(m.ClassificationRefusal, match="version '4' is not known"):
+        m.map_provenance("4")
+    with pytest.raises(m.ClassificationRefusal, match="version '4' is not known"):
+        m.work_type_to_doc_type("article", version="4")
+
+
+# -- version 3 (ADR 0051) ------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_type_fallback_tables__answer_under_version_3_only() -> None:
+    assert m.s2_types_to_fallback_doc_type(["JournalArticle", "Conference"]) == "conference paper"
+    assert m.s2_types_to_fallback_doc_type(["JournalArticle", "Book"]) == "article"
+    assert m.s2_types_to_fallback_doc_type(["Book", "Review"]) is None
+    assert m.s2_types_to_fallback_doc_type(["Conference"], version="2") is None
+    assert m.source_type_to_fallback_doc_type("journal", has_arxiv_id=False) == "article"
+    assert m.source_type_to_fallback_doc_type("repository", has_arxiv_id=True) == "preprint"
+    assert m.source_type_to_fallback_doc_type("repository", has_arxiv_id=False) is None
+    assert m.source_type_to_fallback_doc_type(None, has_arxiv_id=True) is None
+    assert m.source_type_to_fallback_doc_type("journal", has_arxiv_id=False, version="2") is None
+    assert m.type_crossref_to_fallback_doc_type("journal-article") == "article"
+    assert m.type_crossref_to_fallback_doc_type("proceedings-article") == "conference paper"
+    assert m.type_crossref_to_fallback_doc_type("book-chapter") is None
+    assert m.type_crossref_to_fallback_doc_type(None) is None
+    assert m.type_crossref_to_fallback_doc_type("journal-article", version="2") is None
+
+
+@pytest.mark.unit
+def test_type_tables_v3__equal_v2_and_only_v3_holds_the_fallback() -> None:
+    v2, v3 = m.canonical_tables("2"), m.canonical_tables("3")
+    assert {k: v for k, v in v3.items() if k in v2} == v2
+    assert set(v3) - set(v2) == {
+        "S2_TYPE_FALLBACK",
+        "SOURCE_TYPE_TO_DOC_TYPE_FALLBACK",
+        "ARXIV_ONLY_SOURCE_TYPES",
+        "TYPE_CROSSREF_FALLBACK",
+    }
+
+
+@pytest.mark.unit
+def test_type_fallback_tables__against_adr_0051__identical() -> None:
+    text = _ADR_0051.read_text(encoding="utf-8")
+    block = text[text.index("**Fallback tables") : text.index("**End of fallback tables")]
+    rows = re.findall(r"^\s*\| \((a|b|c)\) \| `([^`]+)` \| `([^`]+)` \|", block, re.MULTILINE)
+    assert [(s, k, v) for s, k, v in rows if s == "a"] == [
+        ("a", k, v) for k, v in m._S2_TYPE_FALLBACK_ROWS
+    ]
+    assert [(k, v) for s, k, v in rows if s == "b"] == list(m._SOURCE_DOC_TYPE_ROWS)
+    assert [(k, v) for s, k, v in rows if s == "c"] == list(m._TYPE_CROSSREF_ROWS)

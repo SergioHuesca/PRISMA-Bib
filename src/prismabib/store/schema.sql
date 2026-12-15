@@ -202,6 +202,11 @@ CREATE TABLE fulltext_sections (
 -- a sealed Semantic Scholar response (`source = 'semantic_scholar'`). `route` is
 -- `manual_search` or `citation_search`; `direction`, `seed_record_id` and `round` are set on
 -- `citation_search` only.
+--
+-- ADR 0051: the provenance of abstract, authors and affiliations is stored, as in
+-- `openalex_records`: the registration's own body (`openalex` or `semantic_scholar`, level 4), a
+-- reviewer's manual entry (`manual`, level 5, `payload_ref` naming the event), or `unavailable`.
+-- `manual-entry` reads the `_outcome` columns, and `records_all` reads all four.
 CREATE TABLE registered_records (
   record_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, doi TEXT,
   title TEXT NOT NULL, abstract TEXT, year INTEGER NOT NULL,
@@ -213,6 +218,30 @@ CREATE TABLE registered_records (
   authors_json TEXT, affiliations_json TEXT, keywords_json TEXT,
   route TEXT NOT NULL DEFAULT 'manual_search', direction TEXT, seed_record_id TEXT,
   round INTEGER, source TEXT NOT NULL DEFAULT 'openalex', semantic_scholar_id TEXT,
+  abstract_source TEXT NOT NULL DEFAULT 'unavailable', abstract_level INTEGER NOT NULL DEFAULT 0,
+  abstract_outcome TEXT NOT NULL DEFAULT 'unavailable', abstract_payload_ref TEXT,
+  authors_source TEXT NOT NULL DEFAULT 'unavailable', authors_level INTEGER NOT NULL DEFAULT 0,
+  authors_outcome TEXT NOT NULL DEFAULT 'unavailable', authors_payload_ref TEXT,
+  affiliations_source TEXT NOT NULL DEFAULT 'unavailable', affiliations_level INTEGER NOT NULL DEFAULT 0,
+  affiliations_outcome TEXT NOT NULL DEFAULT 'unavailable', affiliations_payload_ref TEXT,
+  CHECK ((abstract_source, abstract_level) IN
+      (('openalex', 4), ('semantic_scholar', 4), ('manual', 5), ('unavailable', 0))
+    AND ((abstract_outcome = 'unavailable' AND abstract_source = 'unavailable'
+          AND abstract_payload_ref IS NULL)
+      OR (abstract_outcome = 'value' AND abstract_payload_ref IS NOT NULL
+          AND abstract_source <> 'unavailable'))),
+  CHECK ((authors_source, authors_level) IN
+      (('openalex', 4), ('semantic_scholar', 4), ('manual', 5), ('unavailable', 0))
+    AND ((authors_outcome = 'unavailable' AND authors_source = 'unavailable'
+          AND authors_payload_ref IS NULL)
+      OR (authors_outcome = 'value' AND authors_payload_ref IS NOT NULL
+          AND authors_source <> 'unavailable'))),
+  CHECK ((affiliations_source, affiliations_level) IN
+      (('openalex', 4), ('manual', 5), ('unavailable', 0))
+    AND ((affiliations_outcome = 'unavailable' AND affiliations_source = 'unavailable'
+          AND affiliations_payload_ref IS NULL)
+      OR (affiliations_outcome = 'value' AND affiliations_payload_ref IS NOT NULL
+          AND affiliations_source <> 'unavailable'))),
   CHECK (route IN ('manual_search', 'citation_search')),
   CHECK (source IN ('openalex', 'semantic_scholar')),
   CHECK ((route = 'citation_search' AND direction IN ('backward', 'forward')
@@ -319,24 +348,14 @@ CREATE VIEW records_all AS
     FROM records r LEFT JOIN venues v ON v.venue_id = r.venue_id
   UNION ALL
   -- A registered record's provenance is OpenAlex (or, ADR 0050, Semantic Scholar), level 4,
-  -- from its own body (ADR 0041 Decision 3).
+  -- from its own body (ADR 0041 Decision 3), or (ADR 0051) a manual entry, level 5; the loader
+  -- stores it in the table's provenance columns.
   SELECT record_id, 'registered', NULL, doi, title, abstract, year,
          NULL, doc_type, language, NULL, NULL,
          payload_file, payload_line, venue_type, venue_name,
-         CASE WHEN abstract IS NOT NULL THEN source ELSE 'unavailable' END,
-         CASE WHEN abstract IS NOT NULL THEN 4 ELSE 0 END,
-         CASE WHEN abstract IS NOT NULL THEN 'value' ELSE 'unavailable' END,
-         CASE WHEN abstract IS NOT NULL
-              THEN payload_file || '#' || COALESCE(openalex_id, semantic_scholar_id) END,
-         CASE WHEN authors_json IS NOT NULL THEN source ELSE 'unavailable' END,
-         CASE WHEN authors_json IS NOT NULL THEN 4 ELSE 0 END,
-         CASE WHEN authors_json IS NOT NULL THEN 'value' ELSE 'unavailable' END,
-         CASE WHEN authors_json IS NOT NULL
-              THEN payload_file || '#' || COALESCE(openalex_id, semantic_scholar_id) END,
-         CASE WHEN affiliations_json IS NOT NULL THEN 'openalex' ELSE 'unavailable' END,
-         CASE WHEN affiliations_json IS NOT NULL THEN 4 ELSE 0 END,
-         CASE WHEN affiliations_json IS NOT NULL THEN 'value' ELSE 'unavailable' END,
-         CASE WHEN affiliations_json IS NOT NULL THEN payload_file || '#' || openalex_id END,
+         abstract_source, abstract_level, abstract_outcome, abstract_payload_ref,
+         authors_source, authors_level, authors_outcome, authors_payload_ref,
+         affiliations_source, affiliations_level, affiliations_outcome, affiliations_payload_ref,
          CASE WHEN keywords_json IS NOT NULL THEN 'openalex-topic' ELSE 'unavailable' END,
          CASE WHEN keywords_json IS NOT NULL THEN 4 ELSE 0 END,
          CASE WHEN keywords_json IS NOT NULL THEN 'value' ELSE 'unavailable' END,

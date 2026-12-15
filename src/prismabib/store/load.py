@@ -199,6 +199,7 @@ from prismabib.capture.manifest import (
 from prismabib.capture.registrations import (
     RECORD_ID_PREFIX,
     DerivedRegistration,
+    RegisteredValues,
     RegisterEvent,
     RegistrationRefusal,
     active_registrations,
@@ -3372,12 +3373,17 @@ def _fold_manual(
     """Apply the active manual entries to the fields levels 1 to 4 left unavailable (Decision 4)."""
     events = load_manual_events(project.manual_entries_path)
     openalex_index = {row[0]: at for at, row in enumerate(acc.openalex_rows)}
+    registered_index = {row[0]: at for at, row in enumerate(acc.registered_rows)}
     for entry in _single_active(
         events, ManualEntry, ManualReverse, "manual entry", lambda e: (e.record_id, e.field)
     ):
         key = (entry.record_id, entry.field)
         if entry.record_id in openalex_index:
             _fold_manual_openalex(acc, entry, report, openalex_index)
+        elif entry.record_id in registered_index:
+            # ADR 0051. A reversed or superseded registration has no row, so its entries fall
+            # through to `manual_orphaned` below, like orphaned decisions (ADR 0033).
+            _fold_manual_registered(acc, entry, report, registered_index)
         elif entry.record_id not in acc.seen_record_ids:
             report["manual_orphaned"] = int(report["manual_orphaned"]) + 1
         elif key in chosen:
@@ -3512,6 +3518,68 @@ def _scopus_superseder(
     return None
 
 
+#: Column of ``abstract_source`` in a ``registered_records`` row (``schema.sql`` order); the
+#: ``authors`` and ``affiliations`` columns follow, four per field (ADR 0051).
+_REGISTERED_PROVENANCE_COLUMN: Final = 25
+_REGISTERED_FIELD_COLUMN: Final = {
+    name: _REGISTERED_PROVENANCE_COLUMN + 4 * i
+    for i, name in enumerate(("abstract", "authors", "affiliations"))
+}
+_REGISTERED_ABSTRACT_COLUMN: Final = 4
+_REGISTERED_JSON_COLUMN: Final = {"authors": 16, "affiliations": 17}
+
+
+def _registered_provenance(
+    event: RegisterEvent, derived: DerivedRegistration, values: RegisteredValues
+) -> tuple[Any, ...]:
+    """The 12 provenance cells of a registered row, from its own body (ADR 0041 D3, ADR 0051)."""
+    ref = f"{event.source_payload_ref.file}#" + (
+        derived.openalex_id or derived.semantic_scholar_id or ""
+    )
+    cells: list[Any] = []
+    for present, source in (
+        (derived.abstract is not None, event.source),
+        (values.authors_json is not None, event.source),
+        (values.affiliations_json is not None, "openalex"),
+    ):
+        cells += [source, 4, "value", ref] if present else ["unavailable", 0, "unavailable", None]
+    return tuple(cells)
+
+
+def _fold_manual_registered(
+    acc: _Accumulator, entry: ManualEntry, report: dict[str, int | str], index: dict[str, int]
+) -> None:
+    """Apply one active manual entry to a ``registered_records`` row (ADR 0051).
+
+    Same rules as for an OpenAlex record: a field the row's own body supplies makes the entry
+    ``manual_superseded``; otherwise the value goes into the row (``abstract``, or the JSON
+    array of author or institution names) with ``manual`` provenance at level 5.
+    """
+    at = index[entry.record_id]
+    source_column = _REGISTERED_FIELD_COLUMN[entry.field]
+    cells = list(acc.registered_rows[at])
+    if cells[source_column + 2] == "value":
+        report["manual_superseded"] = int(report["manual_superseded"]) + 1
+        return
+    ref = f"decisions/{MANUAL_ENTRIES_FILENAME}#{entry.event_id}"
+    cand = _typed_candidate(
+        entry.field,
+        entry.value,
+        event_id=entry.event_id,
+        ref=ref,
+        id_prefix=f"manual:{entry.event_id}",
+        keep_given_name=True,
+    )
+    cells[source_column : source_column + 4] = ["manual", _LEVELS["manual"], "value", ref]
+    if entry.field == "abstract":
+        cells[_REGISTERED_ABSTRACT_COLUMN] = cand.value
+    else:
+        cells[_REGISTERED_JSON_COLUMN[entry.field]] = json.dumps(
+            list(cand.value), ensure_ascii=False, separators=(",", ":")
+        )
+    acc.registered_rows[at] = tuple(cells)
+
+
 def _fold_registrations(
     project: Project, acc: _Accumulator
 ) -> list[tuple[str, str, Literal["doi", "title_year"]]]:
@@ -3591,6 +3659,7 @@ def _fold_registrations(
                 event.round,
                 event.source,
                 derived.semantic_scholar_id,
+                *_registered_provenance(event, derived, values),
             )
         )
         if derived.subject_code is not None:  # None only on the citation-search route

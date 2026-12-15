@@ -210,6 +210,13 @@ These records differ from Scopus records, and a review that registers any must s
   (`store/load.py:3212-3235`), so a registered paper adds no country, keyword or co-authorship
   node to any analysis, and the screening view, which reads those tables, shows it no keywords or
   authors.
+- **Type fallback on citation-search records.** A citation-search work OpenAlex holds without a
+  usable type takes its document type from Semantic Scholar, its OpenAlex source type or its
+  Crossref type, in that order
+  ([ADR 0051](../architecture/adr/0051-citation-search-follow-up.md)). The event records which
+  step gave it (`type_source`); a review should report how many records each step typed.
+- **Manual fields on registered records.** An abstract, authors or affiliations a registered
+  record lacks can be entered by hand (level 5, `manual`), as for database records (ADR 0051).
 - **Language filter.** A registration's `language` is NULL and passes the language filter.
   In the two stores ADR 0032 measured, every stored Scopus record also has `language` NULL, so
   the filter excluded nothing there; that is true of those stores only. A Scopus record with a

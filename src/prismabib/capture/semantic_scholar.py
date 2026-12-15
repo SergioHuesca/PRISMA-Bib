@@ -63,7 +63,9 @@ MIN_INTERVAL_SECONDS: Final = 1.1
 MAX_RETRIES: Final = 4
 _KEY_HEADER: Final = "x-api-key"
 
-S2Lookup = Literal["doi", "title_match"]
+S2Lookup = Literal["doi", "title_match", "arxiv"]
+#: The ``held`` key of an arXiv lookup (kept apart from DOIs, ADR 0051).
+ARXIV_KEY_PREFIX: Final = "ARXIV:"
 
 
 class S2Request(BaseModel):
@@ -76,8 +78,8 @@ class S2Request(BaseModel):
         encoding: ``verbatim`` (the body plus a newline) or ``compact`` (the body held a line
             break; ``raw_sha256`` digests the body as received).
         raw_sha256: Digest of the body as received; set only when compact.
-        lookup: ``doi`` or ``title_match``.
-        identifier: The normalised DOI, or the title as sent.
+        lookup: ``doi``, ``title_match`` or (ADR 0051) ``arxiv``.
+        identifier: The normalised DOI, the title as sent, or the arXiv id (lower case).
         year: The year filter of a title match; ``None`` for a DOI.
         params: The query parameters as sent (never the key, which is a header).
         http_status: 200, 401, 403 or 404.
@@ -142,7 +144,8 @@ def _paper_id(status: int, body: bytes) -> str | None:
 
 
 def held(s2_dir: Path) -> set[str | tuple[str, int]]:
-    """DOIs and ``(normalised title, year)`` pairs a sealed run already answered (200 or 404)."""
+    """DOIs, ``ARXIV:<id>`` keys and ``(normalised title, year)`` pairs a sealed run already
+    answered (200 or 404)."""
     found: set[str | tuple[str, int]] = set()
     for manifest in sealed_manifests(s2_dir):
         for request in manifest.requests:
@@ -150,6 +153,8 @@ def held(s2_dir: Path) -> set[str | tuple[str, int]]:
                 continue
             if request.lookup == "doi":
                 found.add(request.identifier)
+            elif request.lookup == "arxiv":
+                found.add(ARXIV_KEY_PREFIX + request.identifier)
             elif request.year is not None:
                 found.add((normalise_title(request.identifier), request.year))
     return found
@@ -182,6 +187,8 @@ class _Unit:
     def request(self) -> tuple[str, dict[str, str]]:
         if self.lookup == "doi":
             return f"{ENDPOINT}/paper/DOI:{self.identifier}", {"fields": FIELDS}
+        if self.lookup == "arxiv":
+            return f"{ENDPOINT}/paper/ARXIV:{self.identifier}", {"fields": FIELDS}
         params = {"query": self.identifier, "fields": FIELDS}
         if self.year is not None:
             params["year"] = str(self.year)
@@ -194,17 +201,29 @@ def plan_semantic_scholar(
     dois: Iterable[str] = (),
     titles: Iterable[tuple[str, int]] = (),
     refresh: bool = False,
+    arxiv_ids: Iterable[str] = (),
 ) -> list[tuple[str, str, int | None]]:
     """The requests a capture would send: ``(lookup, identifier, year)``; nothing is sent."""
-    return [(u.lookup, u.identifier, u.year) for u in _plan(project, dois, titles, refresh)]
+    return [
+        (u.lookup, u.identifier, u.year) for u in _plan(project, dois, titles, refresh, arxiv_ids)
+    ]
 
 
 def _plan(
-    project: Project, dois: Iterable[str], titles: Iterable[tuple[str, int]], refresh: bool
+    project: Project,
+    dois: Iterable[str],
+    titles: Iterable[tuple[str, int]],
+    refresh: bool,
+    arxiv_ids: Iterable[str] = (),
 ) -> list[_Unit]:
     already = set() if refresh else held(project.raw_dir / SEMANTIC_SCHOLAR_DIRNAME)
     units = [
         _Unit("doi", d) for d in dict.fromkeys(normalise_doi(d) for d in dois) if d not in already
+    ]
+    units += [
+        _Unit("arxiv", a)
+        for a in dict.fromkeys(a.strip().lower() for a in arxiv_ids if a.strip())
+        if ARXIV_KEY_PREFIX + a not in already
     ]
     seen: set[tuple[str, int]] = set()
     for title, year in titles:
@@ -224,6 +243,7 @@ def capture_semantic_scholar(
     settings: Settings | None = None,
     transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    arxiv_ids: Iterable[str] = (),
 ) -> S2RunManifest | None:
     """Run one Semantic Scholar acquisition and seal it under ``raw/semanticscholar/``.
 
@@ -231,6 +251,8 @@ def capture_semantic_scholar(
         project: The project; everything is written under ``project.raw_dir``.
         dois: DOIs to look up (``/paper/DOI:<doi>``); normalised and de-duplicated.
         titles: ``(title, year)`` pairs for ``/paper/search/match``.
+        arxiv_ids: ADR 0051: arXiv ids to look up (``/paper/ARXIV:<id>``), for the type
+            fallback of a work with no DOI Semantic Scholar knows.
         refresh: Ask again for identifiers a sealed run already answered.
         settings: Environment settings (the optional key); defaults to ``Settings()``.
         transport: An ``httpx`` transport, for tests.
@@ -247,7 +269,7 @@ def capture_semantic_scholar(
         S2KeyInBodyError: If a response body contains the API key.
     """
     require_capability(project, "semantic_scholar_lookup")
-    units = _plan(project, dois, titles, refresh)
+    units = _plan(project, dois, titles, refresh, arxiv_ids)
     if not units:
         logger.info("semantic_scholar.capture.nothing_to_request")
         return None
