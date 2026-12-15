@@ -597,6 +597,26 @@ class AppendOnlyLog(Generic[TEvent]):
             self._write_checksum_sidecar(confirmed + line_bytes)
             return result
 
+    @contextmanager
+    def exclusive_section(self) -> Iterator[list[TEvent]]:
+        """Hold this log's exclusive lock and yield its verified events, appending nothing.
+
+        For a writer of *another* log whose check must exclude writers of this one for its
+        whole critical section (ADR 0051: a candidate DOI correction holds the registration
+        log, so no registration can be appended between its check and its write). Locks are
+        always taken in the same order by both writers, so this cannot deadlock with them.
+        The lock is not re-entrant: inside the section, do not read or write this log.
+
+        Yields:
+            The log's checksum-verified events, in file order.
+
+        Raises:
+            LogError: As :meth:`load`.
+        """
+        with self._locked("exclusive") as fd:
+            _confirmed, events = self._verify_and_load_locked(fd)
+            yield events
+
     # -- locking and low-level I/O --------------------------------------------
 
     @contextmanager

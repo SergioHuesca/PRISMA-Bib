@@ -342,6 +342,10 @@ What differs from a manual registration:
 - **Rounds form a chain.** A round 1 seed is a record that is not itself a citation-search
   registration; a round 2 or 3 seed is a citation-search registration of the round before.
 
+`prismabib s2capture <slug>` runs only the Semantic Scholar step, for every pasted candidate
+that no sealed OpenAlex response resolves, and seals the responses. A later `register-batch`
+reuses them instead of asking again. It also takes `--dry-run`.
+
 ### A work OpenAlex holds without a type
 
 Some works OpenAlex resolves have no `type`, or one the map does not cover. On the citation route
@@ -392,10 +396,6 @@ The record then shows the abstract with source `manual` at level 5, and `exports
 labels it `manual`. A field the record already has is refused. `manual-reverse` removes the entry.
 An entry on a registration that is later reversed is reported as orphaned in the build report and
 is not applied. A store built before this version must be rebuilt first.
-
-`prismabib s2capture <slug>` runs only the Semantic Scholar step, for every pasted candidate
-that no sealed OpenAlex response resolves, and seals the responses. A later `register-batch`
-reuses them instead of asking again. It also takes `--dry-run`.
 
 ## Accessibility
 

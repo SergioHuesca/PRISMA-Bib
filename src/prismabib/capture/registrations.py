@@ -553,8 +553,13 @@ def _openalex_subject(work: Mapping[str, Any], version: str, route: str) -> str 
         return None
 
 
+#: An ``arxiv.org/abs/<id>`` or ``/pdf/<id>`` address: a new-style id (``2101.00001``) or an
+#: old-style one (``hep-th/9901001``, ``math.GT/0309136``), an optional version and ``.pdf``,
+#: then nothing but a query or fragment.
 _ARXIV_URL: Final = re.compile(
-    r"arxiv\.org/(?:abs|pdf)/(?P<id>[0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?(?:\.pdf)?/?$", re.IGNORECASE
+    r"arxiv\.org/(?:abs|pdf)/(?P<id>[0-9]{4}\.[0-9]{4,5}|[a-z][a-z-]*(?:\.[a-z]{2})?/[0-9]{7})"
+    r"(?:v[0-9]+)?(?:\.pdf)?/?(?:[?#].*)?$",
+    re.IGNORECASE,
 )
 
 
@@ -607,8 +612,8 @@ def s2_paper_for_work(
     """The one Semantic Scholar paper with the work's DOI or arXiv id, or ``None`` (ADR 0051).
 
     A paper matches when its ``externalIds.DOI`` equals the work's DOI, or its
-    ``externalIds.ArXiv`` (or the arXiv id its DOI names) equals the work's arXiv id. Two
-    different papers matching is no match.
+    ``externalIds.ArXiv`` (or the arXiv id its DOI names) equals the work's arXiv id. A paper
+    with no ``paperId`` is never a match, and two different papers matching is no match.
     """
     found: dict[str, Mapping[str, Any]] = {}
     for paper in papers:
@@ -616,10 +621,12 @@ def s2_paper_for_work(
         external = external if isinstance(external, Mapping) else {}
         paper_doi = normalise_doi(_text(external.get("DOI")) or None)
         paper_arxiv = _text(external.get("ArXiv")).lower() or arxiv_id_from_doi(paper_doi)
-        if (doi is not None and paper_doi == doi) or (
-            arxiv_id is not None and paper_arxiv == arxiv_id
+        paper_id = _text(paper.get("paperId"))
+        if paper_id and (
+            (doi is not None and paper_doi == doi)
+            or (arxiv_id is not None and paper_arxiv == arxiv_id)
         ):
-            found[_text(paper.get("paperId"))] = paper
+            found[paper_id] = paper
     return next(iter(found.values())) if len(found) == 1 else None
 
 
@@ -1240,7 +1247,8 @@ def register_candidate(
         **_type_fields(derived, type_payload_file),
     )
     registration_log(project.registrations_path).append_if(
-        RegistrationRecord(event), _no_active_registration(project, candidate_id, derived)
+        RegistrationRecord(event),
+        _no_active_registration(project, candidate_id, derived, candidates, candidate.doi),
     )
     return event
 
@@ -1335,11 +1343,21 @@ def _type_fields(derived: DerivedRegistration, type_payload_file: str | None) ->
 
 
 def _no_active_registration(
-    project: Project, candidate_id: str, derived: DerivedRegistration
+    project: Project,
+    candidate_id: str,
+    derived: DerivedRegistration,
+    candidates: CandidateLog | None = None,
+    candidate_doi: str | None = None,
 ) -> Callable[[Sequence[RegistrationRecord]], None]:
-    """The ``append_if`` check: no active registration of this candidate or this paper."""
+    """The ``append_if`` check: no active registration of this candidate or this paper, and
+    (ADR 0051) the candidate's DOI is still the one the registration was resolved with."""
 
     def check(existing: Sequence[RegistrationRecord]) -> None:
+        if candidates is not None and candidates.effective_doi(candidate_id) != candidate_doi:
+            raise RegistrationRefusal(
+                f"the DOI of candidate {candidate_id!r} was corrected while it was being "
+                "registered; register it again"
+            )
         for active in active_registrations([r.root for r in existing]):
             if active.candidate_id == candidate_id:
                 raise RegistrationRefusal(
@@ -1434,27 +1452,39 @@ def correct_candidate_doi(
         raise ValidationError(
             f"candidate {candidate_id!r} has no DOI to correct; paste it with its DOI instead"
         )
+    current_doi = current.doi
 
-    def no_active_registration() -> None:
-        events = load_registration_events(project.registrations_path)
-        active = next(
-            (a for a in active_registrations(events) if a.candidate_id == candidate_id), None
-        )
-        if active is not None:
-            raise RegistrationRefusal(
-                f"candidate {candidate_id!r} has an active registration ({active.record_id}); "
-                "reverse it first (ADR 0029)"
+    def correct(
+        events: Sequence[RegisterEvent | ReverseEvent | SupersedeEvent],
+    ) -> DoiCorrectionEvent:
+        def no_active_registration() -> None:
+            active = next(
+                (a for a in active_registrations(events) if a.candidate_id == candidate_id), None
             )
+            if active is not None:
+                raise RegistrationRefusal(
+                    f"candidate {candidate_id!r} has an active registration "
+                    f"({active.record_id}); reverse it first (ADR 0029)"
+                )
 
-    return candidates.correct_doi(
-        candidate_id_=candidate_id,
-        old_doi=old_doi if old_doi is not None else current.doi,
-        new_doi=new_doi,
-        reviewer=reviewer,
-        reason=reason,
-        corrected_at=now(),
-        check=no_active_registration,
-    )
+        return candidates.correct_doi(
+            candidate_id_=candidate_id,
+            old_doi=old_doi if old_doi is not None else current_doi,
+            new_doi=new_doi,
+            reviewer=reviewer,
+            reason=reason,
+            corrected_at=now(),
+            check=no_active_registration,
+        )
+
+    path = project.registrations_path
+    if not path.is_file():  # no registration yet; do not create the log for a correction
+        return correct([])
+    # Hold the registration log for the whole correction, so no registration of this candidate
+    # can be appended between the check and the write; the registration writer re-reads the
+    # effective DOI under the same lock (`_no_active_registration`).
+    with registration_log(path).exclusive_section() as records:
+        return correct([r.root for r in records])
 
 
 def reverse_registration(

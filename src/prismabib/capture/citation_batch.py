@@ -353,7 +353,16 @@ def register_batch(
         return views[candidate_id(row.title, row.year)]
 
     resolved = settings if settings is not None else Settings()
-    openalex, found = _resolve_openalex(project, pending, view, resolved, openalex_transport)
+    openalex, found, still_stale = _resolve_openalex(
+        project, pending, view, resolved, openalex_transport
+    )
+    if still_stale:
+        stale_reason = (
+            "the stored OpenAlex response predates the locations and type_crossref fields, and "
+            "asking OpenAlex again did not return exactly one matching work"
+        )
+        result.refused += [(row, stale_reason) for row in pending if row.line in still_stale]
+        pending = [row for row in pending if row.line not in still_stale]
     typed = _type_fallback_works(openalex, found, pending, view)
 
     fallback = [row for row in pending if row.line not in found]
@@ -377,7 +386,13 @@ def register_batch(
             # The rows that need nothing from Semantic Scholar still register; these go to the
             # refused file.
             failed = f"Semantic Scholar lookup failed: {exc}"
-            waiting = {row.line for row in fallback} | set(typed)
+            # A typed row with no DOI and no arXiv id asked nothing: steps (b) and (c) still apply.
+            asked = {
+                line
+                for line, work in typed.items()
+                if parse_work(work).doi or work_arxiv_id(work) is not None
+            }
+            waiting = {row.line for row in fallback} | asked
             result.refused += [(row, failed) for row in pending if row.line in waiting]
             pending = [row for row in pending if row.line not in waiting]
         else:
@@ -442,11 +457,14 @@ def _resolve_openalex(
     view: Callable[[BatchRow], CandidateView],
     settings: Settings,
     transport: httpx.BaseTransport | None,
-) -> tuple[list[tuple[str, list[dict[str, Any]]]], dict[int, str]]:
-    """Look the rows up in OpenAlex; the responses (newest first) and each resolved row's file.
+) -> tuple[list[tuple[str, list[dict[str, Any]]]], dict[int, str], set[int]]:
+    """Look the rows up in OpenAlex: the responses (newest first), each resolved row's file, and
+    the rows that are still stale.
 
-    A row resolved to a work the type fallback needs (ADR 0051) whose body was captured without
-    ``locations`` and ``type_crossref`` is asked again with the current select.
+    A row resolved to a work whose classification reads ``locations`` or ``type_crossref``
+    (ADR 0051) from a body captured without them is asked again with the current select. A row
+    the new answer does not resolve to exactly one work is still stale, and is refused rather
+    than registered from the old body.
     """
 
     def capture(rows: Sequence[BatchRow], *, refresh: bool) -> None:
@@ -472,16 +490,25 @@ def _resolve_openalex(
                 continue
             files[row.line] = file
             work = _work_in(view(row), responses, file)
-            if type_fallback_needed(work) and not selects[file] >= FALLBACK_SELECT_FIELDS:
+            if _reads_locations(work) and not selects[file] >= FALLBACK_SELECT_FIELDS:
                 stale.add(row.line)
         return responses, files, stale
 
     capture(pending, refresh=False)
     responses, files, stale = resolve()
+    still_stale: set[int] = set()
     if stale:
         capture([row for row in pending if row.line in stale], refresh=True)
-        responses, files, _ = resolve()
-    return responses, files
+        responses, files, still_stale = resolve()
+    return responses, files, still_stale
+
+
+def _reads_locations(work: dict[str, Any]) -> bool:
+    """Whether classifying the work under map version 3 reads ``locations`` or
+    ``type_crossref``: its type needs the fallback, or its primary location has no source."""
+    location = work.get("primary_location")
+    source = location.get("source") if isinstance(location, dict) else None
+    return type_fallback_needed(work) or not (isinstance(source, dict) and source)
 
 
 def _work_in(

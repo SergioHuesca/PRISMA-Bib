@@ -208,3 +208,39 @@ def test_append_if__two_processes_same_candidate__exactly_one_event_is_written(
         [0, 0],
     )
     assert len(_log(path).load()) == 1
+
+
+@pytest.mark.integration
+def test_exclusive_section__yields_the_events_and_writes_nothing(tmp_path: Path) -> None:
+    log = _log(tmp_path / "registrations.jsonl")
+    event = _Reg(event_id="e1", candidate_id="c1")
+    log.write_event(event)
+    before = (log.path.read_bytes(), log.checksum_path.read_bytes())
+
+    with log.exclusive_section() as events:
+        assert events == [event]
+
+    assert (log.path.read_bytes(), log.checksum_path.read_bytes()) == before
+
+
+@pytest.mark.integration
+def test_exclusive_section__writer_on_another_handle__waits_for_the_section(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "registrations.jsonl"
+    holder, writer = _log(path), _log(path)
+    holder.write_event(_Reg(event_id="e1", candidate_id="c1"))
+    done = threading.Event()
+
+    def write() -> None:
+        writer.append_if(_Reg(event_id="e2", candidate_id="c2"), lambda _existing: None)
+        done.set()
+
+    with holder.exclusive_section():
+        thread = threading.Thread(target=write)
+        thread.start()
+        assert not done.wait(0.3)  # blocked on the lock
+    thread.join(5)
+
+    assert done.is_set()
+    assert [e.event_id for e in holder.load()] == ["e1", "e2"]

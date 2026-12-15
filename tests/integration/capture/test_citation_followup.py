@@ -24,6 +24,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from prismabib.capture import registrations as registrations_module
 from prismabib.capture.candidates import CandidateLog, DoiCorrectionEvent
 from prismabib.capture.citation_batch import register_batch
 from prismabib.capture.manual import ManualEntryRefusal, add_manual_entry, reverse_manual_entry
@@ -35,6 +36,7 @@ from prismabib.capture.registrations import (
     load_registration_events,
     registration_log,
     reverse_registration,
+    s2_paper_for_work,
     work_arxiv_id,
 )
 from prismabib.cli import app
@@ -58,6 +60,7 @@ from tests.integration.capture.test_citation_registrations import (
     _fwd,
     _ids,
     _include,
+    _no_network,
     _openalex_holds_nothing,
     _refused,
     _s2_paper,
@@ -952,3 +955,184 @@ def test_correct_doi_cli__blank_doi__is_refused(env: Env) -> None:
     assert result.exit_code != 0
     assert "--doi must not be blank" in result.output
     assert env.candidates.load_corrections() == []
+
+
+# -- review fixes ----------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://arxiv.org/abs/2408.16638v2", "2408.16638"),
+        ("https://arxiv.org/pdf/2408.16638.pdf", "2408.16638"),
+        ("https://arxiv.org/abs/2408.16638?context=cs", "2408.16638"),
+        ("https://arxiv.org/abs/2408.16638#section", "2408.16638"),
+        ("http://arxiv.org/abs/hep-th/9901001v1", "hep-th/9901001"),
+        ("https://arxiv.org/abs/math.GT/0309136", "math.gt/0309136"),
+        ("https://arxiv.org/abs/2408.16638/extra", None),
+        ("https://example.org/abs/2408.16638", None),
+    ],
+)
+def test_work_arxiv_id__arxiv_addresses__new_and_old_style_ids(
+    url: str, expected: str | None
+) -> None:
+    work = {"doi": None, "primary_location": {"landing_page_url": url}, "locations": []}
+
+    assert work_arxiv_id(work) == expected
+
+
+@pytest.mark.unit
+def test_s2_paper_for_work__paper_without_a_paper_id__is_never_a_match() -> None:
+    nameless = _s2_paper(paperId=None, externalIds={"DOI": NO_TYPE_DOI})
+    named = _s2_paper(paperId="s2named", externalIds={"DOI": NO_TYPE_DOI})
+
+    assert s2_paper_for_work(NO_TYPE_DOI, None, [nameless]) is None
+    assert s2_paper_for_work(NO_TYPE_DOI, None, [nameless, named]) == named
+
+
+def _row(title: str, doi: str | None) -> dict[str, str]:
+    return {"title": title, "year": "2024", "doi": doi or "", "seed_record_id": SEED,
+            "direction": "backward", "round": "1"}  # fmt: skip
+
+
+def _batch(env: Env, tmp_path: Path, rows: list[dict[str, str]], **transports: Any) -> Any:
+    return register_batch(
+        env.project,
+        _write_batch(tmp_path / "chased.csv", rows),
+        reviewer="sh",
+        settings=Settings(),
+        sleep=lambda _s: None,
+        now=lambda: NOW,
+        new_id=_ids(),
+        **transports,
+    )
+
+
+def _refused_rows(tmp_path: Path) -> list[dict[str, str]]:
+    with (tmp_path / "chased.csv.refused.csv").open(encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+@pytest.mark.integration
+def test_register_batch__stale_body_openalex_no_longer_returns__is_refused_not_registered(
+    env: Env, tmp_path: Path
+) -> None:
+    stale = _no_type()
+    del stale["locations"], stale["type_crossref"]
+    _write_fallback_run(env, [stale], api_view=SELECT)
+    oa_seen: list[httpx.Request] = []
+
+    result = _batch(
+        env, tmp_path, [_row(NO_TYPE_TITLE, NO_TYPE_DOI)],
+        openalex_transport=_openalex_answers([], oa_seen),
+        s2_transport=httpx.MockTransport(_no_network),
+    )  # fmt: skip
+
+    assert len(oa_seen) == 1  # asked again once
+    assert result.registered == []
+    (refused,) = _refused_rows(tmp_path)
+    assert refused["reason"].startswith("the stored OpenAlex response predates the locations")
+    assert not env.project.registrations_path.exists()
+
+
+@pytest.mark.integration
+def test_register_batch__typed_work_without_primary_source__is_asked_again_for_its_venue(
+    env: Env, tmp_path: Path
+) -> None:
+    """A typed work needs no fallback, but its venue is read from ``locations`` under v3."""
+    repo = {
+        "is_oa": True,
+        "landing_page_url": "https://zenodo.org/records/1",
+        "source": {"display_name": "Zenodo", "type": "repository"},
+    }
+    fresh = _no_type(work_type="article")
+    fresh["primary_location"]["source"] = None
+    fresh["locations"] = [fresh["primary_location"], repo]
+    stale = copy.deepcopy(fresh)
+    del stale["locations"], stale["type_crossref"]
+    _write_fallback_run(env, [stale], api_view=SELECT)
+    oa_seen: list[httpx.Request] = []
+
+    result = _batch(
+        env, tmp_path, [_row(NO_TYPE_TITLE, NO_TYPE_DOI)],
+        openalex_transport=_openalex_answers([fresh], oa_seen),
+        s2_transport=httpx.MockTransport(_no_network),
+    )  # fmt: skip
+
+    assert len(oa_seen) == 1
+    assert len(result.registered) == 1
+    _build(env)
+    assert env.rows("SELECT doc_type FROM registered_records") == [("article",)]
+    (event,) = load_registration_events(env.project.registrations_path)
+    assert isinstance(event, RegisterEvent)
+    assert event.type_source == "openalex"
+
+
+@pytest.mark.integration
+def test_register_batch__semantic_scholar_down__no_type_row_it_was_not_asked_about_registers(
+    env: Env, tmp_path: Path
+) -> None:
+    """S2 failing refuses the no-type row it was asked about; one with no DOI and no arXiv id
+    asked nothing, so the source-type step still classifies it."""
+    asked = _no_type()
+    untitled = "A Synthetic Untyped Work With No DOI"
+    unasked = _no_type(wid="W22", doi=None, title=untitled)
+    _write_fallback_run(env, [asked, unasked])
+
+    result = _batch(
+        env, tmp_path, [_row(NO_TYPE_TITLE, NO_TYPE_DOI), _row(untitled, None)],
+        openalex_transport=httpx.MockTransport(_openalex_holds_nothing),
+        s2_transport=httpx.MockTransport(lambda _r: httpx.Response(503, json={})),
+    )  # fmt: skip
+
+    (refused,) = _refused_rows(tmp_path)
+    assert refused["title"] == NO_TYPE_TITLE
+    assert refused["reason"].startswith("Semantic Scholar lookup failed: ")
+    (event,) = load_registration_events(env.project.registrations_path)
+    assert isinstance(event, RegisterEvent)
+    assert (event.doi, event.type_source) == (None, "openalex_source_type")
+    assert len(result.registered) == 1
+
+
+@pytest.mark.integration
+def test_register_candidate__doi_corrected_between_resolve_and_write__is_refused(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registration writer re-reads the effective DOI under the registration-log lock."""
+    cid = env.candidate("A Synthetic Thesis", 2021, RIGHT_DOI)
+    real = registrations_module._no_active_registration
+
+    def correct_first(*args: Any, **kwargs: Any) -> Any:
+        correct_candidate_doi(
+            env.project, env.candidates, candidate_id=cid, new_doi="10.9999/other",
+            reviewer="sh", reason="r", now=lambda: NOW,
+        )  # fmt: skip
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(registrations_module, "_no_active_registration", correct_first)
+
+    with pytest.raises(RegistrationRefusal, match="was corrected while it was being registered"):
+        env.register(cid, citation=_fwd())
+
+    assert not env.project.registrations_path.exists() or (
+        load_registration_events(env.project.registrations_path) == []
+    )
+
+
+@pytest.mark.integration
+def test_correct_doi__registration_log_exists__correction_holds_it_and_still_writes(
+    env: Env,
+) -> None:
+    other = env.candidate("A Synthetic Thesis", 2021, RIGHT_DOI)
+    env.register(other, citation=_fwd())
+    cid = env.candidate("A Second Synthetic Thesis", 2022, WRONG_DOI)
+    before = env.project.registrations_path.read_bytes()
+
+    event = correct_candidate_doi(
+        env.project, env.candidates, candidate_id=cid, new_doi="10.9999/second", reviewer="sh",
+        reason="r", now=lambda: NOW,
+    )  # fmt: skip
+
+    assert event.new_doi == "10.9999/second"
+    assert env.project.registrations_path.read_bytes() == before
