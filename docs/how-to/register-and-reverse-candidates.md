@@ -346,6 +346,57 @@ What differs from a manual registration:
 that no sealed OpenAlex response resolves, and seals the responses. A later `register-batch`
 reuses them instead of asking again. It also takes `--dry-run`.
 
+### A work OpenAlex holds without a type
+
+Some works OpenAlex resolves have no `type`, or one the map does not cover. On the citation route
+the batch then takes the document type from, in order:
+
+1. **Semantic Scholar**, for the paper with the work's DOI or arXiv id (from its DOI, or from an
+   `arxiv.org` address in any of its OpenAlex locations): `Conference` gives a conference paper,
+   then `JournalArticle` an article.
+2. **The OpenAlex source type**, of the primary location or else the first location that has a
+   source: `journal` gives an article, `conference` a conference paper, and `repository` a
+   preprint when the work has an arXiv id.
+3. **OpenAlex `type_crossref`**: `proceedings-article` gives a conference paper,
+   `journal-article` an article.
+
+Only the type is borrowed; the title, year and venue stay OpenAlex's. The event records the step
+in `type_source`, and with Semantic Scholar the sealed response in `type_payload_ref`. A work no
+step types goes to the refused file, and the reason names every attempt. A work whose OpenAlex
+response was sealed before the batch asked for `locations` and `type_crossref` is looked up again.
+The rules are in [ADR 0051](../architecture/adr/0051-citation-search-follow-up.md).
+
+### Correct a candidate's DOI
+
+When a reference list printed a wrong DOI, the candidate keeps it, and a row with the right DOI is
+refused as a DOI conflict. Correct it, with the reason, then run the batch again:
+
+```bash
+uv run prismabib candidates correct-doi my-review <candidate_id> --doi 10.1234/right \
+  --reason "the reference list printed a wrong DOI" --reviewer "A. Reviewer"
+```
+
+The correction is appended to `decisions/candidates.corrections.jsonl`; nothing is rewritten.
+It is refused while the candidate has an active registration (reverse the registration first),
+and when the DOI has changed since you looked. `exports/candidate_doi_corrections.csv` lists the
+corrections with their old and new DOI.
+
+### Add an abstract to a registered record
+
+A registered record whose source has no abstract (or no authors or affiliations) takes a manual
+entry, as a database record does, once the abstract was found in an open source and approved:
+
+```bash
+uv run prismabib manual-entry my-review registered:<event_id> abstract \
+  --value "The abstract text." --reviewer "A. Reviewer"
+uv run prismabib build my-review --rebuild
+```
+
+The record then shows the abstract with source `manual` at level 5, and `exports/records.csv`
+labels it `manual`. A field the record already has is refused. `manual-reverse` removes the entry.
+An entry on a registration that is later reversed is reported as orphaned in the build report and
+is not applied. A store built before this version must be rebuilt first.
+
 ## Accessibility
 
 The project checks the following, automatically. It is not a conformance claim.

@@ -725,7 +725,11 @@ def test_build_store__registration__row_appears_with_every_derived_column(env: E
         None,
         "openalex",
         None,
-    )
+        # ADR 0051: abstract, authors, affiliations provenance (the body has an abstract only)
+        "openalex", 4, "value", f"{PAYLOAD}#https://openalex.org/W2000000001",
+        "unavailable", 0, "unavailable", None,
+        "unavailable", 0, "unavailable", None,
+    )  # fmt: skip
     assert env.rows("SELECT area_code FROM subject_areas WHERE record_id = ?", event.record_id) == [
         ("1702",)
     ]

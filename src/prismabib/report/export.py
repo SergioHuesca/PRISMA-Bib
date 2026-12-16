@@ -40,6 +40,7 @@ from prismabib.report.numbers import numbers_map
 from prismabib.report.tables import (
     Table,
     build_tables,
+    candidate_doi_corrections_table,
     provenance_conflicts_table,
     records_provenance_table,
     to_csv,
@@ -412,6 +413,8 @@ def export_project(
         conflicts_csv = to_csv(provenance_conflicts_table(connection))
     finally:
         connection.close()
+    corrections = candidate_doi_corrections_table(project)
+    corrections_csv = None if corrections is None else to_csv(corrections)
     numbers_text = json.dumps(numbers, indent=2, sort_keys=True) + "\n"
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     checkpoint(cancel, on_progress, "render")
@@ -434,6 +437,8 @@ def export_project(
     # Overwritten each run, so never stale; kept out of the cleared `tables/` directory.
     _write(root / "records.csv", records_csv)
     _write(root / "provenance_conflicts.csv", conflicts_csv)
+    if corrections_csv is not None:  # ADR 0051: only a project with a correction has the file
+        _write(root / "candidate_doi_corrections.csv", corrections_csv)
     _write(root / "numbers.json", numbers_text)
     _write(root / "manifest.json", manifest_text)
 

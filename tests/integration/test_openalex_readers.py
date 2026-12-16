@@ -407,7 +407,7 @@ def test_manual_entry__openalex_id_supplied_field__refused(tmp_path: Path) -> No
 def test_manual_entry__unknown_openalex_id__refused_naming_both_kinds(tmp_path: Path) -> None:
     project = _built(tmp_path, work(1))
 
-    with pytest.raises(ManualEntryRefusal, match="no scopus or openalex record"):
+    with pytest.raises(ManualEntryRefusal, match="no scopus, openalex or registered record"):
         add_manual_entry(
             project, record_id="openalex:nope", field="abstract", value="x", reviewer="k"
         )

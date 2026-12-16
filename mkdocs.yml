@@ -135,6 +135,7 @@ nav:
           - "ADR 0048: venue hidden in blind mode": architecture/adr/0048-venue-hidden-in-blind-mode.md
           - "ADR 0049: unsure records to full-text screening": architecture/adr/0049-unsure-to-fulltext-opt-in.md
           - "ADR 0050: citation-search registrations": architecture/adr/0050-citation-search-registrations.md
+          - "ADR 0051: citation-search follow-up": architecture/adr/0051-citation-search-follow-up.md
   - Methodology:
       - PRISMA Mapping: methodology/prisma-mapping.md
       - Metric Definitions: methodology/metric-definitions.md

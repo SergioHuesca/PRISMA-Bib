@@ -239,17 +239,22 @@ def test_provenance_conflicts__second_row_for_one_key__is_refused() -> None:
 
 
 @pytest.mark.unit
-def test_registered_records__three_nullable_json_columns_then_the_citation_columns() -> None:
+def test_registered_records__json_columns_then_the_citation_then_the_provenance_columns() -> None:
     connection = _connection()
     info = connection.execute("PRAGMA table_info('registered_records')").fetchall()
     names = [r[1] for r in info]
     json_at = names.index("registered_ts") + 1
     assert names[json_at : json_at + 3] == ["authors_json", "affiliations_json", "keywords_json"]
     assert not any(r[3] for r in info[json_at : json_at + 3])
-    # ADR 0050: the citation-search columns close the table.
-    assert names[json_at + 3 :] == [
+    # ADR 0050: the citation-search columns, then ADR 0051's provenance columns close the table.
+    assert names[json_at + 3 : json_at + 9] == [
         "route", "direction", "seed_record_id", "round", "source", "semantic_scholar_id",
     ]  # fmt: skip
+    assert names[json_at + 9 :] == [
+        f"{f}_{s}"
+        for f in ("abstract", "authors", "affiliations")
+        for s in ("source", "level", "outcome", "payload_ref")
+    ]
 
 
 @pytest.mark.unit
@@ -266,7 +271,10 @@ def test_records_all__carries_the_sixteen_columns_for_both_origins() -> None:
         "INSERT INTO registered_records VALUES ('registered:e','e','10.1/x','T','An abstract',"
         "2020,'article',NULL,'journal','J','https://openalex.org/W9','openalex/o/response-0000.jsonl',"
         "0,'doi','kp','2026-01-01 00:00:00','[\"Ann Lee\"]',NULL,'[\"Graphs\"]',"
-        "'manual_search',NULL,NULL,NULL,'openalex',NULL)"
+        "'manual_search',NULL,NULL,NULL,'openalex',NULL,"
+        "'openalex',4,'value','openalex/o/response-0000.jsonl#https://openalex.org/W9',"
+        "'openalex',4,'value','openalex/o/response-0000.jsonl#https://openalex.org/W9',"
+        "'unavailable',0,'unavailable',NULL)"
     )
     cols = [r[1] for r in connection.execute("PRAGMA table_info('records_all')").fetchall()]
     # The sixteen provenance columns, then ADR 0050's five citation-search columns.

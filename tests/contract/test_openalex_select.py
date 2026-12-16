@@ -25,11 +25,17 @@ def _write(raw_dir: Path, api_view: str) -> None:
 
 
 @pytest.mark.contract
-def test_select__is_the_old_list_plus_exactly_the_three_registration_fields() -> None:
+def test_select__is_the_old_list_plus_the_registration_and_type_fallback_fields() -> None:
     fields = openalex._SELECT.split(",")
 
-    assert fields == [*OLD.split(","), "type", "primary_location", "primary_topic"]
-    assert set(fields) >= reg.REQUIRED_SELECT_FIELDS
+    assert fields == [
+        *OLD.split(","), "type", "primary_location", "primary_topic", "locations", "type_crossref",
+    ]  # fmt: skip
+    assert set(fields) >= reg.REQUIRED_SELECT_FIELDS | openalex.FALLBACK_SELECT_FIELDS
+    # The works search (ADR 0042) keeps its select: ADR 0051 adds nothing there.
+    assert openalex.SEARCH_SELECT.split(",") == [
+        *OLD.split(","), "type", "primary_location", "primary_topic", "cited_by_count",
+    ]  # fmt: skip
 
 
 @pytest.mark.contract

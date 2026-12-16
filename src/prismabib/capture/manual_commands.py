@@ -38,7 +38,7 @@ def register_manual_commands(app: typer.Typer) -> None:
     def manual_entry(
         slug: _SLUG,
         record_id: Annotated[
-            str, typer.Argument(help="An existing scopus: or openalex: record id.")
+            str, typer.Argument(help="An existing scopus:, openalex: or registered: record id.")
         ],
         field: Annotated[str, typer.Argument(help="abstract, authors or affiliations.")],
         reviewer: _REVIEWER,

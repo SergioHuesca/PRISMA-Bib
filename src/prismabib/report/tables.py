@@ -367,6 +367,37 @@ def records_provenance_table(connection: duckdb.DuckDBPyConnection) -> Table:
     )
 
 
+def candidate_doi_corrections_table(project: Project) -> Table | None:
+    """One row per candidate DOI correction (ADR 0051), oldest first; ``None`` when there is none.
+
+    The export writes it only when the project has a correction, so a project without one
+    exports byte for byte as before.
+    """
+    from prismabib.capture.candidates import CandidateLog
+
+    log = CandidateLog(project.root / "decisions" / "candidates.jsonl")
+    corrections = log.load_corrections()
+    if not corrections:
+        return None
+    columns = ("candidate_id", "old_doi", "new_doi", "reviewer", "reason", "corrected_at")
+    return Table(
+        slug="candidate_doi_corrections",
+        caption="Candidate DOI corrections",
+        columns=columns,
+        rows=tuple(
+            (
+                c.candidate_id,
+                c.old_doi,
+                c.new_doi,
+                c.reviewer,
+                c.reason,
+                c.corrected_at.isoformat(),
+            )
+            for c in corrections
+        ),
+    )
+
+
 def provenance_conflicts_table(connection: duckdb.DuckDBPyConnection) -> Table:
     """One row per ``provenance_conflicts`` row, open or resolved (ADR 0041 D2)."""
     columns = (
@@ -438,6 +469,7 @@ def build_tables(project: Project, numbers: dict[str, Any]) -> tuple[Table, ...]
 __all__ = [
     "Table",
     "build_tables",
+    "candidate_doi_corrections_table",
     "citation_statistics_table",
     "eligibility_criteria_table",
     "latex_escape",

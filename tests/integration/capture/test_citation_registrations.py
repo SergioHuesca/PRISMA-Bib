@@ -336,7 +336,7 @@ def test_citation_registration__preprint_dissertation_report__register(
     assert (dumped["route"], dumped["direction"], dumped["seed_record_id"], dumped["round"]) == (
         "citation_search", "backward", SEED, 1,
     )  # fmt: skip
-    assert (event.subject_map_version, event.subject_map_sha256) == ("2", MAP_SHA256)
+    assert (event.subject_map_version, event.subject_map_sha256) == ("3", MAP_SHA256)
     assert "source" not in dumped and "scopus_excluded_duplicate" not in dumped
     _build(env)
     assert env.rows(
@@ -538,7 +538,7 @@ def test_version_1_event__loads_after_the_re_pin(env: Env) -> None:
         e.subject_map_version for e in load_registration_events(env.project.registrations_path)
     ] == [
         "1",
-        "2",
+        "3",
     ]
     assert sorted(r[0] for r in env.rows("SELECT record_id FROM registered_records")) == sorted(
         [manual.record_id, cited.record_id]

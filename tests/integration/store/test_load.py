@@ -218,6 +218,18 @@ _EXPECTED_COLUMNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
         ("round", "INTEGER", False),
         ("source", "VARCHAR", False),
         ("semantic_scholar_id", "VARCHAR", False),
+        ("abstract_source", "VARCHAR", False),  # ADR 0051
+        ("abstract_level", "INTEGER", False),
+        ("abstract_outcome", "VARCHAR", False),
+        ("abstract_payload_ref", "VARCHAR", False),
+        ("authors_source", "VARCHAR", False),
+        ("authors_level", "INTEGER", False),
+        ("authors_outcome", "VARCHAR", False),
+        ("authors_payload_ref", "VARCHAR", False),
+        ("affiliations_source", "VARCHAR", False),
+        ("affiliations_level", "INTEGER", False),
+        ("affiliations_outcome", "VARCHAR", False),
+        ("affiliations_payload_ref", "VARCHAR", False),
     ),
     # Not from the BUILD_PLAN schema: added by ADR 0042 Decision 5.
     "openalex_records": (
@@ -763,6 +775,9 @@ def test_schema__sql_file__matches_live_duckdb_introspection(tmp_path: Path) -> 
         "seed_record_id",
         "round",
         "semantic_scholar_id",
+        "abstract_payload_ref",  # ADR 0051: NULL while the field is unavailable
+        "authors_payload_ref",
+        "affiliations_payload_ref",
     }
 
 
